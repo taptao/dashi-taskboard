@@ -110,6 +110,16 @@ const COMMAND_OPTIONS = new Map([
   ["attachment download", new Set(["output", "json"])],
   ["attachment upload", new Set(["file", "task", "comment", "content-type", "kind", "json"])],
   ["context current", new Set(["cwd", "json"])],
+  ["wave list", new Set(["task", "json"])],
+  ["wave create", new Set(["task", "kind", "objective", "cadence-file", "policy-file", "json"])],
+  ["wave get", new Set(["json"])],
+  ["wave run", new Set(["if-version", "json"])],
+  ["wave pause", new Set(["if-version", "json"])],
+  ["wave resume", new Set(["if-version", "json"])],
+  ["wave approve", new Set(["run", "if-version", "if-task-version", "response", "json"])],
+  ["wave reject", new Set(["run", "if-version", "reason", "json"])],
+  ["wave artifact", new Set(["json"])],
+  ["wave ingest", new Set(["file", "json"])],
 ]);
 
 class TaskctlError extends Error {
@@ -212,7 +222,7 @@ async function execute(parsed, overrides) {
   const allowedOptions = COMMAND_OPTIONS.get(command);
   if (!allowedOptions) {
     throw usageError(
-      "Expected one of: project list/create/map/readme, cloud login/status/logout, issue list/get/create/update/move/archive/restore/relation, comment list/add/update/delete, attachment download/upload, context current",
+      "Expected one of: project list/create/map/readme, cloud login/status/logout, issue list/get/create/update/move/archive/restore/relation, comment list/add/update/delete, attachment download/upload, context current, wave list/create/get/run/pause/resume/approve/reject/artifact/ingest",
     );
   }
   validateOptions(parsed.options, allowedOptions);
@@ -333,6 +343,45 @@ async function execute(parsed, overrides) {
     case "context current":
       expectOperandCount(parsed, 0);
       return currentContext(api, parsed.options, overrides);
+    case "wave list":
+      expectOperandCount(parsed, 0);
+      return api.request("GET", `${taskWavesPath(requiredOption(parsed.options, "task"))}`);
+    case "wave create":
+      expectOperandCount(parsed, 0);
+      return createWave(api, parsed.options, overrides);
+    case "wave get":
+      expectOperandCount(parsed, 1);
+      return api.request("GET", wavePath(parsed.operands[0]));
+    case "wave run":
+      expectOperandCount(parsed, 1);
+      return api.request("POST", `${wavePath(parsed.operands[0])}/actions/run`, {
+        version: explicitVersion(parsed.options["if-version"]),
+        trigger: "manual",
+      });
+    case "wave pause":
+      expectOperandCount(parsed, 1);
+      return api.request("POST", `${wavePath(parsed.operands[0])}/actions/pause`, {
+        version: explicitVersion(parsed.options["if-version"]),
+      });
+    case "wave resume":
+      expectOperandCount(parsed, 1);
+      return api.request("POST", `${wavePath(parsed.operands[0])}/actions/resume`, {
+        version: explicitVersion(parsed.options["if-version"]),
+      });
+    case "wave approve":
+      expectOperandCount(parsed, 1);
+      return approveWave(api, parsed.operands[0], parsed.options);
+    case "wave reject":
+      expectOperandCount(parsed, 1);
+      return rejectWave(api, parsed.operands[0], parsed.options);
+    case "wave artifact":
+      if (parsed.operands.length !== 2 || parsed.operands[0] !== "list") {
+        throw usageError("wave artifact list requires exactly 1 positional argument (wave id)");
+      }
+      return api.request("GET", `${wavePath(parsed.operands[1])}/artifacts`);
+    case "wave ingest":
+      expectOperandCount(parsed, 1);
+      return ingestWave(api, parsed.operands[0], parsed.options, overrides);
     default:
       throw usageError(`Unsupported command: ${command}`);
   }
@@ -873,6 +922,119 @@ async function currentContext(api, options, overrides) {
   return { cwd, project };
 }
 
+async function createWave(api, options, overrides) {
+  const body = {
+    kind: requiredOption(options, "kind"),
+    objective: requiredOption(options, "objective"),
+    ...optionalField("cadence", await readWaveJsonOption(options["cadence-file"], overrides, "cadence")),
+    ...optionalField("policy", await readWaveJsonOption(options["policy-file"], overrides, "policy")),
+  };
+  return api.request("POST", taskWavesPath(requiredOption(options, "task")), body);
+}
+
+async function approveWave(api, waveId, options) {
+  return api.request("POST", `${wavePath(waveId)}/actions/approve`, {
+    runId: requiredOption(options, "run"),
+    version: explicitVersion(options["if-version"]),
+    ...optionalField(
+      "taskVersion",
+      options["if-task-version"] === undefined
+        ? undefined
+        : explicitVersion(options["if-task-version"]),
+    ),
+    ...optionalField("response", options.response),
+  });
+}
+
+async function rejectWave(api, waveId, options) {
+  return api.request("POST", `${wavePath(waveId)}/actions/reject`, {
+    runId: requiredOption(options, "run"),
+    version: explicitVersion(options["if-version"]),
+    reason: requiredOption(options, "reason"),
+  });
+}
+
+async function ingestWave(api, waveId, options, overrides) {
+  const input = await readWaveInputFile(requiredOption(options, "file"), overrides);
+  const items = Array.isArray(input) ? input : [input];
+  const responses = [];
+  for (const item of items) {
+    responses.push(await api.request("POST", `${wavePath(waveId)}/inputs`, item));
+  }
+  return {
+    inserted: responses.reduce((total, response) => total + (Number(response.inserted) || 0), 0),
+    items: responses.flatMap((response) => Array.isArray(response.items) ? response.items : []),
+  };
+}
+
+async function readWaveJsonOption(rawPath, overrides, label) {
+  if (rawPath === undefined) return undefined;
+  const filePath = resolveInputPath(rawPath, overrides);
+  const read = overrides.readFile ?? readFile;
+  let text;
+  try {
+    text = await read(filePath, "utf8");
+  } catch (error) {
+    throw new TaskctlError(`Cannot read ${label} file: ${filePath}`, {
+      code: "FILE_READ_FAILED",
+      exitCode: 2,
+      details: error instanceof Error ? error.message : String(error),
+    });
+  }
+  try {
+    return JSON.parse(text);
+  } catch (error) {
+    throw new TaskctlError(`Cannot parse ${label} file: ${filePath}`, {
+      code: "INVALID_INPUT_FILE",
+      exitCode: 2,
+      details: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+async function readWaveInputFile(rawPath, overrides) {
+  const filePath = resolveInputPath(rawPath, overrides);
+  const read = overrides.readFile ?? readFile;
+  let text;
+  try {
+    text = await read(filePath, "utf8");
+  } catch (error) {
+    throw new TaskctlError(`Cannot read input file: ${filePath}`, {
+      code: "FILE_READ_FAILED",
+      exitCode: 2,
+      details: error instanceof Error ? error.message : String(error),
+    });
+  }
+
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch (error) {
+    throw new TaskctlError(`Cannot parse input file: ${filePath}`, {
+      code: "INVALID_INPUT_FILE",
+      exitCode: 2,
+      details: error instanceof Error ? error.message : String(error),
+    });
+  }
+
+  if (Array.isArray(parsed)) {
+    if (parsed.length < 1 || parsed.length > 100) {
+      throw new TaskctlError("Input file must contain between 1 and 100 items", {
+        code: "INVALID_INPUT_FILE",
+        exitCode: 2,
+      });
+    }
+    return parsed;
+  }
+  if (parsed === null || typeof parsed !== "object") {
+    throw new TaskctlError("Input file must contain a JSON object or array", {
+      code: "INVALID_INPUT_FILE",
+      exitCode: 2,
+    });
+  }
+  return parsed;
+}
+
 function workspaceContains(workspacePath, cwd) {
   if (typeof workspacePath !== "string" || workspacePath.length === 0) return false;
   const relative = path.relative(path.resolve(workspacePath), cwd);
@@ -1026,6 +1188,16 @@ function assertPriority(priority) {
 function taskPath(taskId) {
   if (!taskId) throw usageError("Missing issue id");
   return `/api/tasks/${encodeURIComponent(taskId)}`;
+}
+
+function taskWavesPath(taskId) {
+  if (!taskId) throw usageError("Missing task id");
+  return `/api/tasks/${encodeURIComponent(taskId)}/waves`;
+}
+
+function wavePath(waveId) {
+  if (!waveId) throw usageError("Missing wave id");
+  return `/api/waves/${encodeURIComponent(waveId)}`;
 }
 
 function commentPath(commentId) {
