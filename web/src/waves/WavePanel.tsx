@@ -140,6 +140,8 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
   const activeWaveVersion = task.activeWave?.version;
   const currentWaveId = task.activeWave?.id ?? wavesList?.[0]?.id ?? null;
   const pendingRun = runs.find((run) => run.reviewStatus === "pending") ?? null;
+  const showCreateForm = wave === null && !task.activeWave
+    && wavesList !== null && wavesList.length === 0;
 
   useEffect(() => {
     const controller = new AbortController();
@@ -254,9 +256,9 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
         {wave && statusLabel && <span className={`wave-status is-${wave.status}`}>{statusLabel}</span>}
       </header>
 
-      {wave === null && wavesList === null && !task.activeWave ? (
+      {wave === null && !showCreateForm ? (
         <div className="wave-loading" aria-busy="true"><i /><i /></div>
-      ) : !wave ? (
+      ) : showCreateForm ? (
         <form className="wave-create-form" onSubmit={submitCreate}>
           <textarea
             className="wave-create-objective"
