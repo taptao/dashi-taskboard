@@ -487,11 +487,26 @@ export class WaveStore {
 
   pauseWave({ waveId, version }) {
     const timestamp = now();
-    const result = this.database.prepare(`
-      UPDATE task_waves SET status = 'paused', version = version + 1, updated_at = ?
-      WHERE id = ? AND version = ? AND status = 'ready'
-    `).run(timestamp, waveId, version);
-    if (result.changes !== 1) throw waveError("WAVE_VERSION_CONFLICT", `Wave '${waveId}' cannot be paused`);
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const wave = this.database.prepare("SELECT * FROM task_waves WHERE id = ?").get(waveId);
+      if (!wave) throw waveError("WAVE_NOT_FOUND", `Wave '${waveId}' does not exist`);
+      if (wave.version !== version) throw waveError("WAVE_VERSION_CONFLICT", `Wave '${waveId}' has changed`);
+      if (wave.status !== "ready") throw waveError("WAVE_VERSION_CONFLICT", `Wave '${waveId}' cannot be paused`);
+      const result = this.database.prepare(`
+        UPDATE task_waves SET status = 'paused', version = version + 1, updated_at = ?
+        WHERE id = ? AND version = ? AND status = 'ready'
+      `).run(timestamp, waveId, version);
+      if (result.changes !== 1) {
+        const current = this.database.prepare("SELECT * FROM task_waves WHERE id = ?").get(waveId);
+        if (!current) throw waveError("WAVE_NOT_FOUND", `Wave '${waveId}' does not exist`);
+        throw waveError("WAVE_VERSION_CONFLICT", `Wave '${waveId}' cannot be paused`);
+      }
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
     return this.getWave(waveId);
   }
 
@@ -503,11 +518,17 @@ export class WaveStore {
       if (!wave) throw waveError("WAVE_NOT_FOUND", `Wave '${waveId}' does not exist`);
       if (wave.version !== version) throw waveError("WAVE_VERSION_CONFLICT", `Wave '${waveId}' has changed`);
       if (!["paused", "blocked"].includes(wave.status)) throw waveError("WAVE_NOT_RESUMABLE", `Wave '${waveId}' is ${wave.status}`);
-      this.database.prepare(`
+      const result = this.database.prepare(`
         UPDATE task_waves
         SET status = 'ready', next_run_at = ?, version = version + 1, updated_at = ?
         WHERE id = ? AND version = ?
       `).run(nextRunAt ?? null, timestamp, waveId, version);
+      if (result.changes !== 1) {
+        const current = this.database.prepare("SELECT * FROM task_waves WHERE id = ?").get(waveId);
+        if (!current) throw waveError("WAVE_NOT_FOUND", `Wave '${waveId}' does not exist`);
+        if (current.version !== version) throw waveError("WAVE_VERSION_CONFLICT", `Wave '${waveId}' has changed`);
+        throw waveError("WAVE_NOT_RESUMABLE", `Wave '${waveId}' is ${current.status}`);
+      }
       this.database.prepare(`
         UPDATE tasks SET version = version + 1, updated_at = ? WHERE id = ?
       `).run(timestamp, wave.task_id);
