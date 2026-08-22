@@ -586,6 +586,8 @@ Wave V1 不进入 Cloudflare Worker 和 D1。云端项目不展示 Wave，避免
 
 ## 14. 分阶段交付
 
+以下四项是通用 Wave 引擎的技术拆分。面向咖啡资料库、小程序与 OpenClaw 退出的三阶段产品路线，见 `2026-08-22-coffee-catalog-wave-integration-design.md`：其阶段一复用本节 Wave 核心，阶段二以 Coffee Catalog 验证通用接入与执行闭环，阶段三完成业务消费和旧机制退出。两种拆分服务于不同层级，不改变当前 Wave Core V1 的实施范围。
+
 ### 阶段一：Wave 核心
 
 - 本地 SQLite 数据表、领域方法、API、SSE 事件与 `taskctl wave`；云端通过 capability 隐藏 Wave。
