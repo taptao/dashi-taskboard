@@ -32,6 +32,7 @@ import { createJiraConfigStore } from "./jira-config.mjs";
 import { createJiraIntegration } from "./jira-integration.mjs";
 import { ProjectSummaryService } from "./project-summary.mjs";
 import { WaveService } from "./waves/service.mjs";
+import { CodexResearchExecutor } from "./waves/executors/codex-research.mjs";
 import { executeLocal } from "./waves/executors/local.mjs";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -1648,10 +1649,15 @@ export function createTaskboardServer(options = {}) {
   const routePrefix = resolved.instanceToken ? `/${resolved.instanceToken}` : "";
   const database = new TaskboardDatabase(resolved.databasePath);
   const events = new EventHub();
+  const codexResearch = new CodexResearchExecutor({
+    executable: resolved.codexExecutable,
+    env: codexProcessEnvironment,
+    skillPath: resolved.skillPath,
+  });
   const waves = new WaveService({
     database,
     store: database.waves,
-    executors: { local: executeLocal },
+    executors: { local: executeLocal, "codex-research": codexResearch },
     emit: (type, payload) => events.emit(type, payload),
     now: options.now ?? (() => new Date()),
     leaseOwner: `taskboard:${process.pid}`,

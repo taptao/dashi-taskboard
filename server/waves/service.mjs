@@ -49,6 +49,21 @@ function cadenceNextRunAt(wave, nowIso) {
   return new Date(new Date(nowIso).getTime() + wave.cadence.intervalMinutes * 60_000).toISOString();
 }
 
+function resolvedRunConfig(policy) {
+  const normalized = normalizeWavePolicy(policy);
+  return {
+    ...normalized,
+    provider: { ...normalized.provider },
+    executor: { ...normalized.executor },
+    limits: { ...normalized.limits },
+  };
+}
+
+function boundedPublicError(error) {
+  const message = error instanceof Error ? error.message : String(error);
+  return (message || "Wave Executor failed").slice(0, 2_048);
+}
+
 export class WaveService {
   constructor({ database, store, executors, emit = () => {}, now = () => new Date(), leaseOwner = "taskboard" }) {
     this.database = database;
@@ -161,17 +176,17 @@ export class WaveService {
   run(waveId, { trigger = "manual" } = {}) {
     if (this.closed) throw waveError("WAVE_SERVICE_CLOSED", "Wave service is closing");
     const wave = this.getWave(waveId);
-    const resolvedConfig = wave.policy;
+    const resolvedConfig = resolvedRunConfig(wave.policy);
     const nowIso = isoNow(this.now);
-    if (wave.policy.executor.type !== "local"
-      && this.store.countRunsSince(wave.id, startOfDay(nowIso)) >= wave.policy.limits.maxRunsPerDay) {
+    if (resolvedConfig.executor.type !== "local"
+      && this.store.countRunsSince(wave.id, startOfDay(nowIso)) >= resolvedConfig.limits.maxRunsPerDay) {
       const skipped = this.#writeSkippedRun(wave, trigger, resolvedConfig);
       const current = this.getWave(wave.id);
       this.#emitRun(current, skipped);
       return skipped;
     }
     const leaseExpiresAt = new Date(
-      new Date(nowIso).getTime() + wave.policy.limits.timeoutSeconds * 1_000,
+      new Date(nowIso).getTime() + resolvedConfig.limits.timeoutSeconds * 1_000,
     ).toISOString();
     const run = this.store.claimRun({
       waveId: wave.id,
@@ -196,16 +211,19 @@ export class WaveService {
     const items = this.store.listPendingIngress(
       claimedWave.id,
       run.inputCursor,
-      claimedWave.policy.limits.maxInputs,
+      run.resolvedConfig.limits.maxInputs,
     );
-    const executor = this.executors[claimedWave.policy.executor.type];
+    const executor = this.executors[run.resolvedConfig.executor.type];
     try {
       const execute = executorMethod(executor);
       this.activeExecutors.set(run.id, executor);
       const task = this.#taskForWave(claimedWave);
+      const project = this.database.getProject(task.projectId);
+      if (!project) throw waveError("PROJECT_NOT_FOUND", `Project '${task.projectId}' does not exist`);
       const execution = Promise.resolve(execute({
         runId: run.id,
         task,
+        project,
         wave: claimedWave,
         items,
         previousArtifacts: this.store.listArtifacts(claimedWave.id),
@@ -217,7 +235,7 @@ export class WaveService {
             Promise.resolve(executor.interrupt(run.id)).catch(() => {});
           }
           reject(new Error("Wave Executor timed out"));
-        }, claimedWave.policy.limits.timeoutSeconds * 1_000);
+        }, run.resolvedConfig.limits.timeoutSeconds * 1_000);
         timer.unref();
         execution.then(() => clearTimeout(timer), () => clearTimeout(timer));
       });
@@ -246,7 +264,7 @@ export class WaveService {
       const backoff = Math.min(5 * 60_000 * (2 ** (failureCount - 1)), 6 * 60 * 60_000);
       const failed = this.store.failRun({
         runId: run.id,
-        error: error instanceof Error ? error.message : String(error),
+        error: boundedPublicError(error),
         nextRunAt: new Date(new Date(isoNow(this.now)).getTime() + backoff).toISOString(),
       });
       const wave = this.getWave(claimedWave.id);
@@ -350,5 +368,9 @@ export class WaveService {
       if (typeof executor?.interrupt === "function") await executor.interrupt(runId);
     }));
     await Promise.allSettled(this.completions.values());
+    const executors = [...new Set(Object.values(this.executors))];
+    await Promise.allSettled(executors.map(async (executor) => {
+      if (typeof executor?.close === "function") await executor.close();
+    }));
   }
 }
