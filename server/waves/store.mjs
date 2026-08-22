@@ -427,6 +427,7 @@ export class WaveStore {
         INSERT INTO wave_artifacts (
           id, wave_id, run_id, kind, content_json, external_url, content_hash, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(wave_id, kind, content_hash) DO NOTHING
       `);
       for (const artifact of artifacts) {
         insertArtifact.run(
