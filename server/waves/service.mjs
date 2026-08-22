@@ -133,6 +133,7 @@ export class WaveService {
         return this.store.listRuns(wave.id).find((run) => run.id === existing.id);
       }
       if (current.status !== "ready") throw waveError("WAVE_NOT_READY", `Wave '${wave.id}' is ${current.status}`);
+      const nextRunAt = cadenceNextRunAt({ cadence: JSON.parse(current.cadence_json) }, timestamp);
       sqlite.prepare(`
         INSERT INTO wave_runs (
           id, wave_id, trigger, status, decision, review_status, input_cursor_json,
@@ -145,9 +146,9 @@ export class WaveService {
       );
       sqlite.prepare(`
         UPDATE task_waves
-        SET failure_count = 0, version = version + 1, updated_at = ?
+        SET next_run_at = ?, failure_count = 0, version = version + 1, updated_at = ?
         WHERE id = ?
-      `).run(timestamp, wave.id);
+      `).run(nextRunAt, timestamp, wave.id);
       sqlite.exec("COMMIT");
     } catch (error) {
       sqlite.exec("ROLLBACK");
@@ -271,16 +272,26 @@ export class WaveService {
     return matches.length === 1 ? matches[0].content.policyPatch : null;
   }
 
-  #applyPolicyPatch(wave, patch) {
-    if (!patch) return wave;
-    const policy = normalizeWavePolicy({
+  #policyForPatch(wave, patch) {
+    if (patch === null) return undefined;
+    return normalizeWavePolicy({
       ...wave.policy,
       ...patch,
       provider: { ...wave.policy.provider, ...patch.provider },
       executor: { ...wave.policy.executor, ...patch.executor },
       limits: { ...wave.policy.limits, ...patch.limits },
     });
-    return this.store.updateWave({ waveId: wave.id, version: wave.version, policy });
+  }
+
+  #reviewIngress(run, input, approved) {
+    if (run.decision !== "wait_user") return [];
+    const response = approved ? input.response : input.reason;
+    if (!response) return [];
+    return [normalizeManualInput({
+      title: approved ? "用户确认回复" : "用户拒绝原因",
+      body: typeof response === "string" ? response : JSON.stringify(response),
+      metadata: { runId: run.id, approved },
+    }, { now: isoNow(this.now) })];
   }
 
   #review(waveId, input, approved) {
@@ -296,6 +307,8 @@ export class WaveService {
     if (input.policyPatch !== undefined && stableJson(input.policyPatch) !== stableJson(policyPatch)) {
       throw waveError("INVALID_POLICY_PATCH", "Approved policy patch must match the reviewed proposal");
     }
+    const policy = this.#policyForPatch(wave, policyPatch);
+    const ingressItems = this.#reviewIngress(run, input, approved);
     const reviewed = this.store.reviewRun({
       waveId,
       runId: run.id,
@@ -305,19 +318,10 @@ export class WaveService {
       response: input.response,
       reason: input.reason,
       actor: input.actor,
+      policy,
+      ingressItems,
     });
-    let reviewedWave = reviewed.wave;
-    if (policyPatch !== null) reviewedWave = this.#applyPolicyPatch(reviewedWave, policyPatch);
-    if (run.decision === "wait_user") {
-      const response = approved ? input.response : input.reason;
-      if (response) {
-        this.ingest(waveId, {
-          title: approved ? "用户确认回复" : "用户拒绝原因",
-          body: typeof response === "string" ? response : JSON.stringify(response),
-          metadata: { runId: run.id, approved },
-        });
-      }
-    }
+    const reviewedWave = reviewed.wave;
     this.#emitRun(reviewedWave, reviewed.run);
     this.#emit("wave.updated", reviewedWave);
     return { wave: reviewedWave, run: reviewed.run, task: this.#taskForWave(reviewedWave) };

@@ -519,7 +519,12 @@ export class WaveStore {
     return this.getWave(waveId);
   }
 
-  reviewRun({ waveId, runId, waveVersion, taskVersion, approved, response, reason, actor }) {
+  reviewRun({
+    waveId, runId, waveVersion, taskVersion, approved, response, reason, actor,
+    policy, ingressItems = [],
+  }) {
+    if (!Array.isArray(ingressItems)) throw new Error("ingressItems must be an array");
+    const policyJson = policy === undefined ? null : json(normalizeWavePolicy(policy));
     const timestamp = now();
     this.database.exec("BEGIN IMMEDIATE");
     try {
@@ -538,8 +543,10 @@ export class WaveStore {
         WHERE id = ? AND review_status = 'pending'
       `).run(outcome.reviewStatus, timestamp, actor?.id ?? null, reason ?? null, runId);
       this.database.prepare(`
-        UPDATE task_waves SET status = ?, version = version + 1, updated_at = ? WHERE id = ?
-      `).run(outcome.waveStatus, timestamp, waveId);
+        UPDATE task_waves
+        SET status = ?, policy_json = COALESCE(?, policy_json), version = version + 1, updated_at = ?
+        WHERE id = ?
+      `).run(outcome.waveStatus, policyJson, timestamp, waveId);
       if (outcome.taskStatus) {
         const minimum = this.database.prepare(`
           SELECT MIN(sort_order) AS minimum FROM tasks
@@ -550,6 +557,21 @@ export class WaveStore {
           SET status = ?, sort_order = ?, version = version + 1, updated_at = ?
           WHERE id = ? AND version = ?
         `).run(outcome.taskStatus, minimum === null ? 1000 : minimum - 1000, timestamp, task.id, taskVersion);
+      }
+      const insertIngress = this.database.prepare(`
+        INSERT INTO wave_ingress_items (
+          id, wave_id, provider, external_id, dedupe_key, observed_at, title, body,
+          source_url, tags_json, metadata_json, content_hash, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(wave_id, provider, dedupe_key) DO NOTHING
+      `);
+      for (const item of ingressItems) {
+        if (!item || typeof item !== "object") throw new Error("Ingress item must be an object");
+        insertIngress.run(
+          randomUUID(), waveId, item.provider, item.externalId ?? null, item.dedupeKey,
+          item.observedAt, item.title, item.body ?? null, item.sourceUrl ?? null,
+          json(item.tags ?? []), json(item.metadata ?? {}), item.contentHash, timestamp,
+        );
       }
       this.database.prepare(`
         INSERT INTO task_activities (
