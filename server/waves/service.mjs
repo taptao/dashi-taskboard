@@ -68,13 +68,14 @@ export class WaveService {
     return task;
   }
 
-  #emit(type, wave, run = undefined) {
+  #emit(type, wave, run = undefined, artifact = undefined) {
     const task = this.#taskForWave(wave);
     this.emit(type, {
       projectId: task.projectId,
       taskId: task.id,
       waveId: wave.id,
       ...(run ? { runId: run.id } : {}),
+      ...(artifact ? { artifactId: artifact.id } : {}),
     });
   }
 
@@ -236,6 +237,9 @@ export class WaveService {
       });
       const wave = this.getWave(claimedWave.id);
       this.#emitRun(wave, finished);
+      for (const artifact of this.store.listArtifacts(wave.id)) {
+        if (artifact.runId === finished.id) this.#emit("wave.artifact.created", wave, finished, artifact);
+      }
       return finished;
     } catch (error) {
       const failureCount = claimedWave.failureCount + 1;

@@ -31,6 +31,8 @@ import { ApiError, TaskboardDatabase } from "./database.mjs";
 import { createJiraConfigStore } from "./jira-config.mjs";
 import { createJiraIntegration } from "./jira-integration.mjs";
 import { ProjectSummaryService } from "./project-summary.mjs";
+import { WaveService } from "./waves/service.mjs";
+import { executeLocal } from "./waves/executors/local.mjs";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const execFileAsync = promisify(execFile);
@@ -339,6 +341,93 @@ function parseVersion(value) {
     throw new ApiError(400, "INVALID_FIELD", "'version' must be a positive integer");
   }
   return value;
+}
+
+function parseWaveCreate(body) {
+  assertPlainObject(body);
+  assertAllowedKeys(body, new Set(["kind", "objective", "cadence", "policy"]));
+  return {
+    kind: stringField(body.kind, "kind", { required: true, maxLength: 32 }),
+    objective: stringField(body.objective, "objective", { required: true, maxLength: 10_000 }),
+    cadence: body.cadence,
+    policy: body.policy,
+  };
+}
+
+function parseWavePatch(body) {
+  assertPlainObject(body);
+  assertAllowedKeys(body, new Set(["version", "objective", "cadence", "policy"]));
+  return {
+    version: parseVersion(body.version),
+    objective: stringField(body.objective, "objective", { maxLength: 10_000 }),
+    cadence: body.cadence,
+    policy: body.policy,
+  };
+}
+
+function parseWaveRun(body) {
+  assertPlainObject(body);
+  assertAllowedKeys(body, new Set(["version", "trigger"]));
+  return {
+    version: parseVersion(body.version),
+    trigger: stringField(body.trigger, "trigger", { maxLength: 32 }),
+  };
+}
+
+function parseWaveVersionAction(body) {
+  assertPlainObject(body);
+  assertAllowedKeys(body, new Set(["version"]));
+  return { version: parseVersion(body.version) };
+}
+
+function parseWaveApprove(body) {
+  assertPlainObject(body);
+  assertAllowedKeys(body, new Set(["runId", "version", "taskVersion", "response"]));
+  return {
+    runId: stringField(body.runId, "runId", { required: true, maxLength: 256 }),
+    version: parseVersion(body.version),
+    taskVersion: body.taskVersion === undefined ? undefined : parseVersion(body.taskVersion),
+    response: body.response,
+  };
+}
+
+function parseWaveReject(body) {
+  assertPlainObject(body);
+  assertAllowedKeys(body, new Set(["runId", "version", "reason"]));
+  return {
+    runId: stringField(body.runId, "runId", { required: true, maxLength: 256 }),
+    version: parseVersion(body.version),
+    reason: stringField(body.reason, "reason", { required: true, maxLength: 100_000 }),
+  };
+}
+
+function parseWaveInput(body) {
+  assertPlainObject(body);
+  assertAllowedKeys(body, new Set([
+    "externalId", "observedAt", "title", "body", "sourceUrl", "tags", "metadata",
+  ]));
+  return {
+    externalId: stringField(body.externalId, "externalId", { nullable: true, maxLength: 512 }),
+    observedAt: stringField(body.observedAt, "observedAt", { maxLength: 64 }),
+    title: stringField(body.title, "title", { required: true, maxLength: 10_000 }),
+    body: stringField(body.body, "body", { nullable: true, maxLength: 100_000 }),
+    sourceUrl: stringField(body.sourceUrl, "sourceUrl", { nullable: true, maxLength: 4096 }),
+    tags: body.tags,
+    metadata: body.metadata,
+  };
+}
+
+function asWaveApiError(error) {
+  if (error instanceof ApiError) return error;
+  const code = error?.code;
+  if (["TASK_NOT_FOUND", "WAVE_NOT_FOUND", "RUN_NOT_FOUND"].includes(code)) {
+    return new ApiError(404, code, error.message);
+  }
+  if (["VERSION_CONFLICT", "WAVE_VERSION_CONFLICT", "WAVE_ALREADY_REVIEWED"].includes(code)
+    || /task_waves_one_owner|UNIQUE constraint failed: task_waves\.task_id/.test(error?.message ?? "")) {
+    return new ApiError(409, code ?? "WAVE_OWNERSHIP_CONFLICT", error.message);
+  }
+  return new ApiError(400, code ?? "INVALID_WAVE_REQUEST", error instanceof Error ? error.message : "Invalid Wave request");
 }
 
 function parseSortOrder(value) {
@@ -1559,6 +1648,14 @@ export function createTaskboardServer(options = {}) {
   const routePrefix = resolved.instanceToken ? `/${resolved.instanceToken}` : "";
   const database = new TaskboardDatabase(resolved.databasePath);
   const events = new EventHub();
+  const waves = new WaveService({
+    database,
+    store: database.waves,
+    executors: { local: executeLocal },
+    emit: (type, payload) => events.emit(type, payload),
+    now: options.now ?? (() => new Date()),
+    leaseOwner: `taskboard:${process.pid}`,
+  });
   let clientStorageWrite = Promise.resolve();
 
   async function readClientStorage() {
@@ -1930,6 +2027,9 @@ export function createTaskboardServer(options = {}) {
       } else if (pathname.startsWith("/api/local/")) {
         assertLoopbackRequest(request);
       }
+      const isWaveRoute = pathname.startsWith("/api/waves/")
+        || /^\/api\/tasks\/[^/]+\/waves$/.test(pathname);
+      if (isWaveRoute) assertLoopbackRequest(request);
       const isMachineCapabilityRoute = pathname === "/api/meta"
         || pathname === "/api/device-workspaces"
         || /^\/api\/projects\/[^/]+\/development-contexts$/.test(pathname);
@@ -2176,7 +2276,10 @@ export function createTaskboardServer(options = {}) {
         }
         return sendJson(response, 200, {
           manageTaskboardSkillPath: resolved.skillPath,
-          capabilities: { localAiChat: isLoopbackAddress(request.socket.remoteAddress) },
+          capabilities: {
+            localAiChat: isLoopbackAddress(request.socket.remoteAddress),
+            wave: capabilityCloudConfig?.remoteUrl ? false : true,
+          },
           ...(capabilityCloudConfig?.remoteUrl
             ? {
               mode: "cloud",
@@ -2336,6 +2439,76 @@ export function createTaskboardServer(options = {}) {
         return sendJson(response, 200, {
           workspaces: await readCodexProjectWorkspaces(resolved.codexStatePath),
         });
+      }
+
+      const taskWavesRoute = pathname.match(/^\/api\/tasks\/([^/]+)\/waves$/);
+      if (taskWavesRoute) {
+        try {
+          assertNoQuery(url.searchParams, "Task Wave routes");
+          const taskId = decodeRouteSegment(taskWavesRoute[1], "Task id");
+          const task = database.getTask(taskId);
+          if (!task) throw new ApiError(404, "TASK_NOT_FOUND", `Task '${taskId}' does not exist`);
+          if (request.method === "GET") {
+            return sendJson(response, 200, { waves: database.waves.listTaskWaves(taskId) });
+          }
+          if (request.method === "POST") {
+            return sendJson(response, 201, waves.createWave({
+              taskId,
+              ...parseWaveCreate(await readJson(request)),
+            }));
+          }
+          return methodNotAllowed(response, ["GET", "POST"]);
+        } catch (error) {
+          throw asWaveApiError(error);
+        }
+      }
+
+      const waveRoute = pathname.match(/^\/api\/waves\/([^/]+)(?:\/(runs|artifacts|inputs)|\/actions\/(run|pause|resume|approve|reject))?$/);
+      if (waveRoute) {
+        try {
+          assertNoQuery(url.searchParams, "Wave routes");
+          const waveId = decodeRouteSegment(waveRoute[1], "Wave id");
+          const resource = waveRoute[2];
+          const action = waveRoute[3];
+          if (!resource && !action) {
+            if (request.method === "GET") return sendJson(response, 200, { wave: waves.getWave(waveId) });
+            if (request.method === "PATCH") {
+              return sendJson(response, 200, waves.updateWave(waveId, parseWavePatch(await readJson(request))));
+            }
+            return methodNotAllowed(response, ["GET", "PATCH"]);
+          }
+          if (resource === "runs") {
+            if (request.method !== "GET") return methodNotAllowed(response, ["GET"]);
+            waves.getWave(waveId);
+            return sendJson(response, 200, { runs: database.waves.listRuns(waveId) });
+          }
+          if (resource === "artifacts") {
+            if (request.method !== "GET") return methodNotAllowed(response, ["GET"]);
+            waves.getWave(waveId);
+            return sendJson(response, 200, { artifacts: database.waves.listArtifacts(waveId) });
+          }
+          if (resource === "inputs") {
+            if (request.method !== "POST") return methodNotAllowed(response, ["POST"]);
+            return sendJson(response, 201, waves.ingest(waveId, parseWaveInput(await readJson(request))));
+          }
+          if (request.method !== "POST") return methodNotAllowed(response, ["POST"]);
+          if (action === "run") {
+            const input = parseWaveRun(await readJson(request));
+            const wave = waves.getWave(waveId);
+            if (wave.version !== input.version) {
+              throw new ApiError(409, "WAVE_VERSION_CONFLICT", `Wave '${waveId}' has changed`);
+            }
+            const run = waves.run(waveId, { trigger: input.trigger });
+            return sendJson(response, 202, { wave: waves.getWave(waveId), run, task: database.getTask(wave.taskId) });
+          }
+          if (action === "pause") return sendJson(response, 200, waves.pause(waveId, parseWaveVersionAction(await readJson(request))));
+          if (action === "resume") return sendJson(response, 200, waves.resume(waveId, parseWaveVersionAction(await readJson(request))));
+          if (action === "approve") return sendJson(response, 200, waves.approve(waveId, parseWaveApprove(await readJson(request))));
+          if (action === "reject") return sendJson(response, 200, waves.reject(waveId, parseWaveReject(await readJson(request))));
+          throw new ApiError(404, "NOT_FOUND", "API route not found");
+        } catch (error) {
+          throw asWaveApiError(error);
+        }
       }
 
 
@@ -3085,6 +3258,7 @@ export function createTaskboardServer(options = {}) {
   return {
     database,
     aiChat,
+    waves,
     server,
     options: resolved,
     async listen({ host = "127.0.0.1", port = resolvePort(), fd = null } = {}) {
@@ -3124,6 +3298,7 @@ export function createTaskboardServer(options = {}) {
       await projectSummary.close();
       await serverClosed;
       listening = false;
+      await waves.close();
       database.close();
     },
   };
