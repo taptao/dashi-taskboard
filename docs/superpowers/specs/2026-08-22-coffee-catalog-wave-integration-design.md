@@ -1,6 +1,6 @@
 # Coffee Catalog × Wave 三阶段闭环设计
 
-**状态：** 待用户确认
+**状态：** 已确认
 
 **日期：** 2026-08-22
 
@@ -128,7 +128,7 @@ coffee-catalog
 ├── executor: coffee-review
 ├── reviewActions:
 │   ├── verify
-│   ├── update-and-verify
+│   ├── update_and_verify
 │   ├── merge
 │   ├── enrich
 │   └── reject
@@ -268,15 +268,11 @@ Taskboard 审核卡显示：
 第一版只增加闭环必需接口：
 
 ```text
-GET  /api/review-candidates?limit=5
-GET  /api/bean-entities/{id}/evidence
-POST /api/bean-entities/{id}/verify
-POST /api/bean-entities/{id}/update-and-verify
-POST /api/bean-entities/{id}/request-enrichment
-POST /api/bean-entities/merge
-POST /api/bean-entities/{id}/reject
-GET  /api/public/bean-entities
-GET  /api/public/bean-entities/{id}
+GET  /v1/review-candidates?limit=5
+GET  /v1/bean-entities/{id}/evidence
+POST /v1/bean-entities/{id}/review-decisions
+GET  /v1/public/bean-entities
+GET  /v1/public/bean-entities/{id}
 ```
 
 所有决定请求都携带：
@@ -290,7 +286,7 @@ GET  /api/public/bean-entities/{id}
 }
 ```
 
-`update-and-verify` 额外携带允许修改的字段；`merge` 携带来源档案、目标档案及两者版本。
+审核请求使用 `action` 区分 `verify`、`update_and_verify`、`merge`、`enrich` 和 `reject`。`update_and_verify` 额外携带允许修改的字段；`merge` 携带来源档案、目标档案及两者版本。采用单一决定端点是为了复用同一套幂等、版本和事务边界，不影响界面上的五种明确动作。
 
 Coffee Catalog 必须在单个数据库事务中完成领域修改、审核记录和决定 ID 落库。相同 `decisionId` 重试返回第一次结果，不重复执行。
 
