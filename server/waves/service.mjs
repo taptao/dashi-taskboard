@@ -1,0 +1,346 @@
+import { createHash, randomUUID } from "node:crypto";
+
+import {
+  normalizeCadence,
+  normalizeWavePolicy,
+  resolveReviewOutcome,
+} from "./domain.mjs";
+import { normalizeManualInput } from "./input-providers/manual.mjs";
+
+function waveError(code, message) {
+  const error = new Error(message);
+  error.code = code;
+  return error;
+}
+
+function stableJson(value) {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((key) => (
+      `${JSON.stringify(key)}:${stableJson(value[key])}`
+    )).join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function artifactHash(content) {
+  return `sha256:${createHash("sha256").update(stableJson(content)).digest("hex")}`;
+}
+
+function isoNow(now) {
+  const value = now();
+  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+}
+
+function startOfDay(iso) {
+  const date = new Date(iso);
+  date.setHours(0, 0, 0, 0);
+  return date.toISOString();
+}
+
+function executorMethod(executor) {
+  if (typeof executor === "function") return executor;
+  if (executor && typeof executor.execute === "function") return executor.execute.bind(executor);
+  throw new Error("Wave Executor must provide execute()");
+}
+
+function cadenceNextRunAt(wave, nowIso) {
+  if (wave.cadence.type !== "interval") return null;
+  return new Date(new Date(nowIso).getTime() + wave.cadence.intervalMinutes * 60_000).toISOString();
+}
+
+export class WaveService {
+  constructor({ database, store, executors, emit = () => {}, now = () => new Date(), leaseOwner = "taskboard" }) {
+    this.database = database;
+    this.store = store;
+    this.executors = executors;
+    this.emit = emit;
+    this.now = now;
+    this.leaseOwner = leaseOwner;
+    this.completions = new Map();
+    this.activeExecutors = new Map();
+    this.closed = false;
+  }
+
+  #taskForWave(wave) {
+    const task = this.database.getTask(wave.taskId);
+    if (!task) throw waveError("TASK_NOT_FOUND", `Task '${wave.taskId}' does not exist`);
+    return task;
+  }
+
+  #emit(type, wave, run = undefined) {
+    const task = this.#taskForWave(wave);
+    this.emit(type, {
+      projectId: task.projectId,
+      taskId: task.id,
+      waveId: wave.id,
+      ...(run ? { runId: run.id } : {}),
+    });
+  }
+
+  #emitRun(wave, run) {
+    this.#emit("wave.run.updated", wave, run);
+  }
+
+  createWave(input) {
+    normalizeCadence(input.cadence);
+    normalizeWavePolicy(input.policy);
+    const wave = this.store.createWave({ ...input, status: "ready" });
+    this.#emit("wave.created", wave);
+    return { wave, task: this.#taskForWave(wave) };
+  }
+
+  updateWave(waveId, input) {
+    const current = this.store.getWave(waveId);
+    if (!current) throw waveError("WAVE_NOT_FOUND", `Wave '${waveId}' does not exist`);
+    if (!["draft", "paused"].includes(current.status)) {
+      throw waveError("WAVE_NOT_EDITABLE", `Wave '${waveId}' is ${current.status}`);
+    }
+    if (input.cadence !== undefined) normalizeCadence(input.cadence);
+    if (input.policy !== undefined) normalizeWavePolicy(input.policy);
+    const wave = this.store.updateWave({ waveId, ...input });
+    this.#emit("wave.updated", wave);
+    return { wave, task: this.#taskForWave(wave) };
+  }
+
+  getWave(waveId) {
+    const wave = this.store.getWave(waveId);
+    if (!wave) throw waveError("WAVE_NOT_FOUND", `Wave '${waveId}' does not exist`);
+    return wave;
+  }
+
+  ingest(waveId, input) {
+    const values = Array.isArray(input) ? input : [input];
+    const observedAt = isoNow(this.now);
+    const items = values.map((value) => normalizeManualInput(value, { now: observedAt }));
+    const result = this.store.ingest(waveId, items);
+    return { ...result, items, wave: this.getWave(waveId) };
+  }
+
+  #writeSkippedRun(wave, trigger, resolvedConfig) {
+    const sqlite = this.store.database;
+    const timestamp = isoNow(this.now);
+    const runId = randomUUID();
+    sqlite.exec("BEGIN IMMEDIATE");
+    try {
+      const current = sqlite.prepare("SELECT * FROM task_waves WHERE id = ?").get(wave.id);
+      if (!current) throw waveError("WAVE_NOT_FOUND", `Wave '${wave.id}' does not exist`);
+      const existing = sqlite.prepare(
+        "SELECT id FROM wave_runs WHERE wave_id = ? AND status = 'running'",
+      ).get(wave.id);
+      if (existing) {
+        sqlite.exec("COMMIT");
+        return this.store.listRuns(wave.id).find((run) => run.id === existing.id);
+      }
+      if (current.status !== "ready") throw waveError("WAVE_NOT_READY", `Wave '${wave.id}' is ${current.status}`);
+      sqlite.prepare(`
+        INSERT INTO wave_runs (
+          id, wave_id, trigger, status, decision, review_status, input_cursor_json,
+          resolved_config_json, summary, error, lease_owner, lease_expires_at,
+          reviewed_at, reviewed_by, review_reason, started_at, finished_at
+        ) VALUES (?, ?, ?, 'skipped', 'no_change', 'not_required', ?, ?, ?, NULL, NULL, NULL, NULL, NULL, NULL, ?, ?)
+      `).run(
+        runId, wave.id, trigger, current.cursor_json, JSON.stringify(resolvedConfig),
+        "已达到每日模型运行上限。", timestamp, timestamp,
+      );
+      sqlite.prepare(`
+        UPDATE task_waves
+        SET failure_count = 0, version = version + 1, updated_at = ?
+        WHERE id = ?
+      `).run(timestamp, wave.id);
+      sqlite.exec("COMMIT");
+    } catch (error) {
+      sqlite.exec("ROLLBACK");
+      throw error;
+    }
+    return this.store.listRuns(wave.id).find((run) => run.id === runId);
+  }
+
+  run(waveId, { trigger = "manual" } = {}) {
+    if (this.closed) throw waveError("WAVE_SERVICE_CLOSED", "Wave service is closing");
+    const wave = this.getWave(waveId);
+    const resolvedConfig = wave.policy;
+    const nowIso = isoNow(this.now);
+    if (wave.policy.executor.type !== "local"
+      && this.store.countRunsSince(wave.id, startOfDay(nowIso)) >= wave.policy.limits.maxRunsPerDay) {
+      const skipped = this.#writeSkippedRun(wave, trigger, resolvedConfig);
+      const current = this.getWave(wave.id);
+      this.#emitRun(current, skipped);
+      return skipped;
+    }
+    const leaseExpiresAt = new Date(
+      new Date(nowIso).getTime() + wave.policy.limits.timeoutSeconds * 1_000,
+    ).toISOString();
+    const run = this.store.claimRun({
+      waveId: wave.id,
+      trigger,
+      leaseOwner: this.leaseOwner,
+      leaseExpiresAt,
+      resolvedConfig,
+    });
+    const claimedWave = this.getWave(wave.id);
+    this.#emitRun(claimedWave, run);
+    if (run.status !== "running") return run;
+    if (this.completions.has(run.id)) return run;
+    const completion = this.#completeRun(run, claimedWave);
+    this.completions.set(run.id, completion);
+    completion.finally(() => {
+      this.activeExecutors.delete(run.id);
+    });
+    return run;
+  }
+
+  async #completeRun(run, claimedWave) {
+    const items = this.store.listPendingIngress(
+      claimedWave.id,
+      run.inputCursor,
+      claimedWave.policy.limits.maxInputs,
+    );
+    const executor = this.executors[claimedWave.policy.executor.type];
+    try {
+      const execute = executorMethod(executor);
+      this.activeExecutors.set(run.id, executor);
+      const task = this.#taskForWave(claimedWave);
+      const execution = Promise.resolve(execute({
+        runId: run.id,
+        task,
+        wave: claimedWave,
+        items,
+        previousArtifacts: this.store.listArtifacts(claimedWave.id),
+        resolvedConfig: run.resolvedConfig,
+      }));
+      const timeout = new Promise((_, reject) => {
+        const timer = setTimeout(() => {
+          if (typeof executor?.interrupt === "function") {
+            Promise.resolve(executor.interrupt(run.id)).catch(() => {});
+          }
+          reject(new Error("Wave Executor timed out"));
+        }, claimedWave.policy.limits.timeoutSeconds * 1_000);
+        timer.unref();
+        execution.then(() => clearTimeout(timer), () => clearTimeout(timer));
+      });
+      const outcome = await Promise.race([execution, timeout]);
+      const cursor = items.length === 0 ? run.inputCursor : { sequence: items.at(-1).sequence };
+      const artifacts = (outcome.artifacts ?? []).map((artifact) => ({
+        ...artifact,
+        contentHash: artifactHash(artifact.content),
+      }));
+      const finished = this.store.finishRun({
+        runId: run.id,
+        decision: outcome.decision,
+        summary: outcome.summary,
+        artifacts,
+        cursor,
+        nextRunAt: cadenceNextRunAt(claimedWave, isoNow(this.now)),
+      });
+      const wave = this.getWave(claimedWave.id);
+      this.#emitRun(wave, finished);
+      return finished;
+    } catch (error) {
+      const failureCount = claimedWave.failureCount + 1;
+      const backoff = Math.min(5 * 60_000 * (2 ** (failureCount - 1)), 6 * 60 * 60_000);
+      const failed = this.store.failRun({
+        runId: run.id,
+        error: error instanceof Error ? error.message : String(error),
+        nextRunAt: new Date(new Date(isoNow(this.now)).getTime() + backoff).toISOString(),
+      });
+      const wave = this.getWave(claimedWave.id);
+      this.#emitRun(wave, failed);
+      return failed;
+    }
+  }
+
+  pause(waveId, { version }) {
+    const wave = this.store.pauseWave({ waveId, version });
+    this.#emit("wave.updated", wave);
+    return { wave, task: this.#taskForWave(wave) };
+  }
+
+  resume(waveId, { version } = {}) {
+    const wave = this.store.resumeWave({ waveId, version, nextRunAt: null });
+    this.#emit("wave.updated", wave);
+    return { wave, task: this.#taskForWave(wave) };
+  }
+
+  #policyPatchForRun(waveId, runId) {
+    const matches = this.store.listArtifacts(waveId).filter((artifact) => (
+      artifact.runId === runId
+      && artifact.kind === "proposal"
+      && artifact.content?.policyPatch !== undefined
+    ));
+    return matches.length === 1 ? matches[0].content.policyPatch : null;
+  }
+
+  #applyPolicyPatch(wave, patch) {
+    if (!patch) return wave;
+    const policy = normalizeWavePolicy({
+      ...wave.policy,
+      ...patch,
+      provider: { ...wave.policy.provider, ...patch.provider },
+      executor: { ...wave.policy.executor, ...patch.executor },
+      limits: { ...wave.policy.limits, ...patch.limits },
+    });
+    return this.store.updateWave({ waveId: wave.id, version: wave.version, policy });
+  }
+
+  #review(waveId, input, approved) {
+    const wave = this.getWave(waveId);
+    const run = this.store.listRuns(waveId).find((candidate) => candidate.id === input.runId);
+    if (!run) throw waveError("RUN_NOT_FOUND", `Wave Run '${input.runId}' does not exist`);
+    if (run.reviewStatus !== "pending") {
+      throw waveError("WAVE_ALREADY_REVIEWED", `Wave Run '${run.id}' was already reviewed`);
+    }
+    const task = this.#taskForWave(wave);
+    const reviewOutcome = resolveReviewOutcome({ decision: run.decision, approved, taskStatus: task.status });
+    const policyPatch = approved ? this.#policyPatchForRun(wave.id, run.id) : null;
+    if (input.policyPatch !== undefined && stableJson(input.policyPatch) !== stableJson(policyPatch)) {
+      throw waveError("INVALID_POLICY_PATCH", "Approved policy patch must match the reviewed proposal");
+    }
+    const reviewed = this.store.reviewRun({
+      waveId,
+      runId: run.id,
+      waveVersion: input.version,
+      taskVersion: input.taskVersion ?? (reviewOutcome.taskStatus ? undefined : task.version),
+      approved,
+      response: input.response,
+      reason: input.reason,
+      actor: input.actor,
+    });
+    let reviewedWave = reviewed.wave;
+    if (policyPatch !== null) reviewedWave = this.#applyPolicyPatch(reviewedWave, policyPatch);
+    if (run.decision === "wait_user") {
+      const response = approved ? input.response : input.reason;
+      if (response) {
+        this.ingest(waveId, {
+          title: approved ? "用户确认回复" : "用户拒绝原因",
+          body: typeof response === "string" ? response : JSON.stringify(response),
+          metadata: { runId: run.id, approved },
+        });
+      }
+    }
+    this.#emitRun(reviewedWave, reviewed.run);
+    this.#emit("wave.updated", reviewedWave);
+    return { wave: reviewedWave, run: reviewed.run, task: this.#taskForWave(reviewedWave) };
+  }
+
+  approve(waveId, input) {
+    return this.#review(waveId, input, true);
+  }
+
+  reject(waveId, input) {
+    return this.#review(waveId, input, false);
+  }
+
+  async waitForRun(runId) {
+    const completion = this.completions.get(runId);
+    return completion ? completion : null;
+  }
+
+  async close() {
+    this.closed = true;
+    await Promise.allSettled([...this.activeExecutors.entries()].map(async ([runId, executor]) => {
+      if (typeof executor?.interrupt === "function") await executor.interrupt(runId);
+    }));
+    await Promise.allSettled(this.completions.values());
+  }
+}
