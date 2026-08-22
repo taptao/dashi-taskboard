@@ -74,7 +74,7 @@ export function resolveTaskboardUrl(path: string): string {
   return new URL(path.replace(/^\//, ""), document.baseURI).href;
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function requestTaskboard<T>(path: string, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
   if (init?.body && !headers.has("Content-Type")) headers.set("Content-Type", "application/json");
   const method = (init?.method ?? "GET").toUpperCase();
@@ -133,13 +133,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export async function listProjects(signal?: AbortSignal): Promise<Project[]> {
-  const data = await request<{ projects: Project[] }>("/api/projects", { signal });
+  const data = await requestTaskboard<{ projects: Project[] }>("/api/projects", { signal });
   return data.projects;
 }
 
 export async function getJiraConnection(signal?: AbortSignal): Promise<JiraConnection> {
   try {
-    const data = await request<{ connection: JiraConnection }>("/api/local/jira-connection", { signal });
+    const data = await requestTaskboard<{ connection: JiraConnection }>("/api/local/jira-connection", { signal });
     return data.connection;
   } catch (error) {
     if (
@@ -167,7 +167,7 @@ export async function configureJiraConnection(input: {
   password: string;
   projects: string[];
 }): Promise<JiraConnection> {
-  const data = await request<{ connection: JiraConnection }>("/api/local/jira-connection", {
+  const data = await requestTaskboard<{ connection: JiraConnection }>("/api/local/jira-connection", {
     method: "PUT",
     body: JSON.stringify(input),
   });
@@ -175,7 +175,7 @@ export async function configureJiraConnection(input: {
 }
 
 export async function syncJiraConnection(): Promise<JiraConnection> {
-  const data = await request<{ connection: JiraConnection }>("/api/local/jira-connection/sync", {
+  const data = await requestTaskboard<{ connection: JiraConnection }>("/api/local/jira-connection/sync", {
     method: "POST",
   });
   return data.connection;
@@ -185,14 +185,14 @@ export async function getProjectSummary(
   projectId: string,
   signal?: AbortSignal,
 ): Promise<ProjectSummary> {
-  return request<ProjectSummary>(
+  return requestTaskboard<ProjectSummary>(
     `/api/local/projects/${encodeURIComponent(projectId)}/summary`,
     { signal },
   );
 }
 
 export async function getTaskboardMetadata(signal?: AbortSignal): Promise<TaskboardMetadata> {
-  return request<TaskboardMetadata>("/api/meta", { signal });
+  return requestTaskboard<TaskboardMetadata>("/api/meta", { signal });
 }
 
 export async function getTaskboardRevision(
@@ -200,11 +200,11 @@ export async function getTaskboardRevision(
   signal?: AbortSignal,
 ): Promise<{ changed: boolean; revision: number }> {
   const query = new URLSearchParams({ since: String(since) });
-  return request<{ changed: boolean; revision: number }>(`/api/revisions?${query}`, { signal });
+  return requestTaskboard<{ changed: boolean; revision: number }>(`/api/revisions?${query}`, { signal });
 }
 
 export async function getHostRuntime(signal?: AbortSignal): Promise<HostContext | null> {
-  const data = await request<{
+  const data = await requestTaskboard<{
     runtime: (Pick<HostContext, "threadId" | "threadRunning" | "threadTodoProgress"> & {
       codexProjectId: string | null;
       codexProjectKind: "local" | "remote" | null;
@@ -241,7 +241,7 @@ export async function getCodexThreadProgress(
 ): Promise<Record<string, { completed: number | null; total: number | null; running: boolean } | null>> {
   const query = new URLSearchParams();
   for (const threadId of threadIds) query.append("threadId", threadId);
-  const data = await request<{
+  const data = await requestTaskboard<{
     progress: Record<string, {
       completed: number | null;
       total: number | null;
@@ -254,7 +254,7 @@ export async function getCodexThreadProgress(
 export async function publishHostRuntime(context: HostContext): Promise<void> {
   if (!context.threadId || context.threadRunning === undefined) return;
   const project = context.projects?.find((candidate) => candidate.id === context.projectId);
-  await request("/api/local/host-runtime", {
+  await requestTaskboard("/api/local/host-runtime", {
     method: "PUT",
     body: JSON.stringify({
       threadId: context.threadId,
@@ -272,7 +272,7 @@ export async function getAiChatCatalog(
   projectId: string,
   signal?: AbortSignal,
 ): Promise<AiChatCatalog> {
-  return request<AiChatCatalog>(
+  return requestTaskboard<AiChatCatalog>(
     `/api/local/ai/catalog?projectId=${encodeURIComponent(projectId)}`,
     { signal },
   );
@@ -289,20 +289,20 @@ export async function getAiChatComposerCandidates(
   if (input.projectId) query.set("projectId", input.projectId);
   if (input.threadId) query.set("threadId", input.threadId);
   if (input.surface) query.set("surface", input.surface);
-  return request<ComposerCandidatesResponse>(`/api/local/ai/composer/candidates?${query}`, { signal });
+  return requestTaskboard<ComposerCandidatesResponse>(`/api/local/ai/composer/candidates?${query}`, { signal });
 }
 
 export async function rebindAiChatComposerReferences(
   input: ComposerRebindRequest,
 ): Promise<ComposerRebindResponse> {
-  return request<ComposerRebindResponse>("/api/local/ai/composer/rebind", {
+  return requestTaskboard<ComposerRebindResponse>("/api/local/ai/composer/rebind", {
     method: "POST",
     body: JSON.stringify(input),
   });
 }
 
 export async function listAiChatThreads(signal?: AbortSignal): Promise<AiChatThread[]> {
-  const data = await request<{ threads: AiChatThread[] }>("/api/local/ai/threads", { signal });
+  const data = await requestTaskboard<{ threads: AiChatThread[] }>("/api/local/ai/threads", { signal });
   return data.threads;
 }
 
@@ -314,7 +314,7 @@ export async function createAiChatThread(input: {
   reasoningEffort?: string;
   sandbox?: AiChatSandbox;
 }): Promise<AiChatThread> {
-  const data = await request<{ thread: AiChatThread }>("/api/local/ai/threads", {
+  const data = await requestTaskboard<{ thread: AiChatThread }>("/api/local/ai/threads", {
     method: "POST",
     body: JSON.stringify(input),
   });
@@ -325,7 +325,7 @@ export async function getAiChatThread(
   threadId: string,
   signal?: AbortSignal,
 ): Promise<AiChatThreadSnapshot> {
-  return request<AiChatThreadSnapshot>(
+  return requestTaskboard<AiChatThreadSnapshot>(
     `/api/local/ai/threads/${encodeURIComponent(threadId)}`,
     { signal },
   );
@@ -340,7 +340,7 @@ export async function updateAiChatThread(
     sandbox?: AiChatSandbox;
   },
 ): Promise<AiChatThread> {
-  const data = await request<{ thread: AiChatThread }>(
+  const data = await requestTaskboard<{ thread: AiChatThread }>(
     `/api/local/ai/threads/${encodeURIComponent(threadId)}`,
     {
       method: "PATCH",
@@ -351,7 +351,7 @@ export async function updateAiChatThread(
 }
 
 export async function deleteAiChatThread(threadId: string): Promise<void> {
-  await request<void>(
+  await requestTaskboard<void>(
     `/api/local/ai/threads/${encodeURIComponent(threadId)}`,
     { method: "DELETE" },
   );
@@ -366,7 +366,7 @@ export async function startAiChatTurn(
     dangerFullAccessConfirmed?: boolean;
   },
 ): Promise<AiChatRun> {
-  const data = await request<{ run: AiChatRun }>(
+  const data = await requestTaskboard<{ run: AiChatRun }>(
     `/api/local/ai/threads/${encodeURIComponent(threadId)}/turns`,
     {
       method: "POST",
@@ -380,7 +380,7 @@ export async function startAiChatComposerTurn(
   threadId: string,
   input: ComposerTurnInput,
 ): Promise<AiChatRun> {
-  const data = await request<{ run: AiChatRun }>(
+  const data = await requestTaskboard<{ run: AiChatRun }>(
     `/api/local/ai/threads/${encodeURIComponent(threadId)}/turns`,
     {
       method: "POST",
@@ -391,7 +391,7 @@ export async function startAiChatComposerTurn(
 }
 
 export async function interruptAiChatRun(runId: string): Promise<AiChatRun> {
-  const data = await request<{ run: AiChatRun }>(
+  const data = await requestTaskboard<{ run: AiChatRun }>(
     `/api/local/ai/runs/${encodeURIComponent(runId)}/interrupt`,
     { method: "POST" },
   );
@@ -399,7 +399,7 @@ export async function interruptAiChatRun(runId: string): Promise<AiChatRun> {
 }
 
 export async function compactAiChatThread(threadId: string): Promise<AiChatThread> {
-  const data = await request<{ thread: AiChatThread }>(
+  const data = await requestTaskboard<{ thread: AiChatThread }>(
     `/api/local/ai/threads/${encodeURIComponent(threadId)}/compact`,
     { method: "POST" },
   );
@@ -422,7 +422,7 @@ export function subscribeAiChatThread(
 
 export async function listDeviceWorkspaces(signal?: AbortSignal): Promise<Record<string, string>> {
   try {
-    const data = await request<{ workspaces: Record<string, string> }>("/api/device-workspaces", { signal });
+    const data = await requestTaskboard<{ workspaces: Record<string, string> }>("/api/device-workspaces", { signal });
     return data.workspaces;
   } catch (error) {
     if (error instanceof ApiError && error.code === "LOCAL_COMPANION_REQUIRED") return {};
@@ -434,7 +434,7 @@ export async function getProjectReadme(
   projectId: string,
   signal?: AbortSignal,
 ): Promise<ProjectReadme> {
-  const data = await request<{ readme: ProjectReadme }>(
+  const data = await requestTaskboard<{ readme: ProjectReadme }>(
     `/api/projects/${encodeURIComponent(projectId)}/readme`,
     { signal },
   );
@@ -446,7 +446,7 @@ export async function saveProjectReadme(
   content: string,
   version?: number,
 ): Promise<ProjectReadme> {
-  const data = await request<{ readme: ProjectReadme }>(
+  const data = await requestTaskboard<{ readme: ProjectReadme }>(
     `/api/projects/${encodeURIComponent(projectId)}/readme`,
     {
       method: "PUT",
@@ -460,7 +460,7 @@ export async function uploadProjectReadmeAttachment(
   projectId: string,
   file: File,
 ): Promise<ProjectReadmeAttachment> {
-  const data = await request<{ attachment: ProjectReadmeAttachment }>(
+  const data = await requestTaskboard<{ attachment: ProjectReadmeAttachment }>(
     `/api/projects/${encodeURIComponent(projectId)}/readme/attachments`,
     {
       method: "POST",
@@ -480,7 +480,7 @@ export async function createProject(input: {
   name: string;
   workspacePath: string | null;
 }): Promise<Project> {
-  const data = await request<{ project: Project }>("/api/projects", {
+  const data = await requestTaskboard<{ project: Project }>("/api/projects", {
     method: "POST",
     body: JSON.stringify(input),
   });
@@ -488,7 +488,7 @@ export async function createProject(input: {
 }
 
 export async function createProjectLabel(projectId: string, label: string): Promise<Project> {
-  const data = await request<{ project: Project }>(
+  const data = await requestTaskboard<{ project: Project }>(
     `/api/projects/${encodeURIComponent(projectId)}/labels`,
     {
       method: "POST",
@@ -499,7 +499,7 @@ export async function createProjectLabel(projectId: string, label: string): Prom
 }
 
 export async function deleteProjectLabel(projectId: string, label: string): Promise<Project> {
-  const data = await request<{ project: Project }>(
+  const data = await requestTaskboard<{ project: Project }>(
     `/api/projects/${encodeURIComponent(projectId)}/labels`,
     {
       method: "DELETE",
@@ -510,7 +510,7 @@ export async function deleteProjectLabel(projectId: string, label: string): Prom
 }
 
 export async function deleteProject(projectId: string): Promise<void> {
-  await request(`/api/projects/${encodeURIComponent(projectId)}`, {
+  await requestTaskboard(`/api/projects/${encodeURIComponent(projectId)}`, {
     method: "DELETE",
   });
 }
@@ -527,7 +527,7 @@ export async function listDevelopmentContexts(
   if (codexThreadId) query.set("codexThreadId", codexThreadId);
   if (workspacePath) query.set("workspacePath", workspacePath);
   const suffix = query.size > 0 ? `?${query}` : "";
-  return request<DevelopmentScan>(
+  return requestTaskboard<DevelopmentScan>(
     `/api/projects/${encodeURIComponent(projectId)}/development-contexts${suffix}`,
     { signal },
   );
@@ -540,7 +540,7 @@ async function listTasksByArchive(
 ): Promise<Task[]> {
   const params = new URLSearchParams({ archived });
   if (projectId) params.set("projectId", projectId);
-  const data = await request<{ tasks: Task[] }>(`/api/tasks?${params}`, { signal });
+  const data = await requestTaskboard<{ tasks: Task[] }>(`/api/tasks?${params}`, { signal });
   return data.tasks;
 }
 
@@ -549,7 +549,7 @@ export function listTasks(projectId?: string, signal?: AbortSignal): Promise<Tas
 }
 
 export async function getTask(taskId: string, signal?: AbortSignal): Promise<Task> {
-  const data = await request<{ task: Task }>(
+  const data = await requestTaskboard<{ task: Task }>(
     `/api/tasks/${encodeURIComponent(taskId)}`,
     { signal },
   );
@@ -561,7 +561,7 @@ export function listArchivedTasks(projectId?: string, signal?: AbortSignal): Pro
 }
 
 export async function createTask(projectId: string, draft: TaskDraft, threadId?: string): Promise<Task> {
-  const data = await request<{ task: Task }>("/api/tasks", {
+  const data = await requestTaskboard<{ task: Task }>("/api/tasks", {
     method: "POST",
     body: JSON.stringify({ projectId, ...draft, ...(threadId ? { threadId } : {}) }),
   });
@@ -569,7 +569,7 @@ export async function createTask(projectId: string, draft: TaskDraft, threadId?:
 }
 
 export async function updateTask(task: Task, draft: TaskDraft, threadId?: string): Promise<Task> {
-  const data = await request<{ task: Task }>(`/api/tasks/${encodeURIComponent(task.id)}`, {
+  const data = await requestTaskboard<{ task: Task }>(`/api/tasks/${encodeURIComponent(task.id)}`, {
     method: "PATCH",
     body: JSON.stringify({ version: task.version, ...draft, ...(threadId ? { threadId } : {}) }),
   });
@@ -583,7 +583,7 @@ export async function moveTask(
   threadBinding?: CodexThreadBinding | null,
   threadId?: string,
 ): Promise<Task> {
-  const data = await request<{ task: Task }>(
+  const data = await requestTaskboard<{ task: Task }>(
     `/api/tasks/${encodeURIComponent(task.id)}/move`,
     {
       method: "POST",
@@ -600,7 +600,7 @@ export async function moveTask(
 }
 
 export async function archiveTask(task: Task, threadId?: string): Promise<Task> {
-  const data = await request<{ task: Task }>(
+  const data = await requestTaskboard<{ task: Task }>(
     `/api/tasks/${encodeURIComponent(task.id)}/archive`,
     {
       method: "POST",
@@ -611,7 +611,7 @@ export async function archiveTask(task: Task, threadId?: string): Promise<Task> 
 }
 
 export async function restoreTask(task: Task, threadId?: string): Promise<Task> {
-  const data = await request<{ task: Task }>(
+  const data = await requestTaskboard<{ task: Task }>(
     `/api/tasks/${encodeURIComponent(task.id)}/restore`,
     {
       method: "POST",
@@ -622,7 +622,7 @@ export async function restoreTask(task: Task, threadId?: string): Promise<Task> 
 }
 
 export async function deleteArchivedTask(task: Task): Promise<void> {
-  await request(`/api/tasks/${encodeURIComponent(task.id)}`, {
+  await requestTaskboard(`/api/tasks/${encodeURIComponent(task.id)}`, {
     method: "DELETE",
     body: JSON.stringify({ version: task.version }),
   });
@@ -635,7 +635,7 @@ export async function addTaskRelation(
   threadId?: string,
   origin?: IssueRelationOrigin,
 ): Promise<{ task: Task; relatedTask: Task }> {
-  return request<{ task: Task; relatedTask: Task }>(
+  return requestTaskboard<{ task: Task; relatedTask: Task }>(
     `/api/tasks/${encodeURIComponent(task.id)}/relations/${type}/${encodeURIComponent(relatedTaskId)}`,
     {
       method: "POST",
@@ -655,7 +655,7 @@ export async function removeTaskRelation(
   threadId?: string,
   origin?: IssueRelationOrigin,
 ): Promise<{ task: Task; relatedTask: Task }> {
-  return request<{ task: Task; relatedTask: Task }>(
+  return requestTaskboard<{ task: Task; relatedTask: Task }>(
     `/api/tasks/${encodeURIComponent(task.id)}/relations/${type}/${encodeURIComponent(relatedTaskId)}`,
     {
       method: "DELETE",
@@ -669,7 +669,7 @@ export async function removeTaskRelation(
 }
 
 export async function listComments(taskId: string, signal?: AbortSignal): Promise<Comment[]> {
-  const data = await request<{ comments: Comment[] }>(
+  const data = await requestTaskboard<{ comments: Comment[] }>(
     `/api/tasks/${encodeURIComponent(taskId)}/comments`,
     { signal },
   );
@@ -680,7 +680,7 @@ export async function listTaskActivities(
   taskId: string,
   signal?: AbortSignal,
 ): Promise<TaskChangeActivity[]> {
-  const data = await request<{ activities: TaskChangeActivity[] }>(
+  const data = await requestTaskboard<{ activities: TaskChangeActivity[] }>(
     `/api/tasks/${encodeURIComponent(taskId)}/activities`,
     { signal },
   );
@@ -693,7 +693,7 @@ export async function createComment(
   threadId?: string,
   threadBinding?: CodexThreadBinding | null,
 ): Promise<Comment> {
-  const data = await request<{ comment: Comment }>(
+  const data = await requestTaskboard<{ comment: Comment }>(
     `/api/tasks/${encodeURIComponent(taskId)}/comments`,
     {
       method: "POST",
@@ -708,7 +708,7 @@ export async function createComment(
 }
 
 export async function updateComment(comment: Comment, body: string, threadId?: string): Promise<Comment> {
-  const data = await request<{ comment: Comment }>(
+  const data = await requestTaskboard<{ comment: Comment }>(
     `/api/comments/${encodeURIComponent(comment.id)}`,
     {
       method: "PATCH",
@@ -719,14 +719,14 @@ export async function updateComment(comment: Comment, body: string, threadId?: s
 }
 
 export async function deleteComment(comment: Comment, threadId?: string): Promise<void> {
-  await request(`/api/comments/${encodeURIComponent(comment.id)}`, {
+  await requestTaskboard(`/api/comments/${encodeURIComponent(comment.id)}`, {
     method: "DELETE",
     body: JSON.stringify({ version: comment.version, ...(threadId ? { threadId } : {}) }),
   });
 }
 
 export async function listAttachments(taskId: string, signal?: AbortSignal): Promise<Attachment[]> {
-  const data = await request<{ attachments: Attachment[] }>(
+  const data = await requestTaskboard<{ attachments: Attachment[] }>(
     `/api/tasks/${encodeURIComponent(taskId)}/attachments`,
     { signal },
   );
@@ -738,7 +738,7 @@ export async function uploadAttachment(
   file: File,
   kind: Attachment["kind"],
 ): Promise<Attachment> {
-  const data = await request<{ attachment: Attachment }>(
+  const data = await requestTaskboard<{ attachment: Attachment }>(
     `/api/tasks/${encodeURIComponent(taskId)}/attachments`,
     {
       method: "POST",
@@ -758,7 +758,7 @@ export async function uploadCommentAttachment(
   file: File,
   kind: Attachment["kind"],
 ): Promise<Attachment> {
-  const data = await request<{ attachment: Attachment }>(
+  const data = await requestTaskboard<{ attachment: Attachment }>(
     `/api/comments/${encodeURIComponent(commentId)}/attachments`,
     {
       method: "POST",
@@ -774,7 +774,7 @@ export async function uploadCommentAttachment(
 }
 
 export async function deleteAttachment(attachment: Attachment): Promise<void> {
-  await request(`/api/attachments/${encodeURIComponent(attachment.id)}`, {
+  await requestTaskboard(`/api/attachments/${encodeURIComponent(attachment.id)}`, {
     method: "DELETE",
   });
 }

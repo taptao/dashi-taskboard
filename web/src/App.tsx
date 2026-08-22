@@ -384,6 +384,10 @@ const EVENT_NAMES = [
   "project.created",
   "project.labels.updated",
   "project.readme.updated",
+  "wave.created",
+  "wave.updated",
+  "wave.run.updated",
+  "wave.artifact.created",
 ] as const;
 
 function isTheme(value: unknown): value is Theme {
@@ -635,7 +639,7 @@ function LocalRealtimeSync({
         scheduleRefresh({ projects: true, tasks: affectsSelectedProject });
         return;
       }
-      if (event.type.startsWith("task.")) {
+      if (event.type.startsWith("task.") || event.type.startsWith("wave.")) {
         scheduleRefresh({ projects: true, tasks: affectsSelectedProject });
         return;
       }
@@ -900,6 +904,11 @@ export function App() {
     ? undefined
     : deviceWorkspacePaths[selectedProjectId];
   const selectedProjectAutomation = projectAutomations[selectedProjectId];
+  const waveAvailable = taskboardMetadata?.capabilities?.wave === true;
+  const waveDefaults = useMemo(() => ({
+    model: selectedProjectAutomation?.model ?? DEFAULT_AUTOMATION_OPTIONS.model,
+    reasoningEffort: selectedProjectAutomation?.reasoningEffort ?? DEFAULT_AUTOMATION_OPTIONS.reasoningEffort,
+  }), [selectedProjectAutomation]);
   const automationProjectContext = useMemo<Partial<CodexProjectIdentity> & {
     unavailableReason: string | null;
   }>(() => {
@@ -1761,6 +1770,7 @@ export function App() {
         && current.realtime?.intervalMs === metadata.realtime?.intervalMs
         && current.manageTaskboardSkillPath === metadata.manageTaskboardSkillPath
         && current.localCapabilities?.available === metadata.localCapabilities?.available
+        && current.capabilities?.wave === metadata.capabilities?.wave
           ? current
           : metadata
       ));
@@ -1884,6 +1894,12 @@ export function App() {
       if (!options.quiet && requestId === tasksRequestRef.current) setTasksLoading(false);
     }
   }, []);
+
+  const refreshDetailTask = useCallback(async () => {
+    if (taskScopeProjectIdRef.current) {
+      await refreshTasks(taskScopeProjectIdRef.current, { quiet: true });
+    }
+  }, [refreshTasks]);
 
   useEffect(() => {
     if (!taskScopeProjectId) {
@@ -3720,6 +3736,9 @@ export function App() {
             onCopy={(text, message) => void copyText(text, message)}
             openingThread={openingThreadTaskId === detailTask.id}
             onError={setActionError}
+            waveAvailable={waveAvailable}
+            waveDefaults={waveDefaults}
+            onRefreshTask={refreshDetailTask}
           />
         ) : boardView !== "readme"
           && hasLoadedTasks

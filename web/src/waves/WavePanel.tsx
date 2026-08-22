@@ -1,0 +1,482 @@
+import { useEffect, useState } from "react";
+import { ApiError } from "../api";
+import { useTaskboardI18n, type TaskboardLanguage } from "../i18n";
+import type { Task } from "../types";
+import {
+  approveWave,
+  createTaskWave,
+  getWave,
+  listTaskWaves,
+  listWaveArtifacts,
+  listWaveRuns,
+  pauseWave,
+  rejectWave,
+  resumeWave,
+  runWave,
+} from "./api";
+import { waveStatusLabel } from "./WaveSummary";
+import type {
+  Wave,
+  WaveArtifact,
+  WaveCadence,
+  WaveDecision,
+  WaveReviewStatus,
+  WaveRun,
+  WaveRunStatus,
+} from "./types";
+
+type WavePanelError = string | readonly [string, string];
+
+interface WavePanelProps {
+  task: Task;
+  waveDefaults: { model: string; reasoningEffort: string };
+  onRefreshTask: () => Promise<void>;
+  onError: (message: WavePanelError | null) => void;
+}
+
+const KIND_LABELS: Record<Wave["kind"], readonly [string, string]> = {
+  research: ["研究", "research"],
+  execution: ["执行", "execution"],
+  monitor: ["监控", "monitor"],
+};
+
+const DECISION_LABELS: Record<WaveDecision, readonly [string, string]> = {
+  continue: ["继续推进", "continue"],
+  wait_user: ["等待用户", "wait for user"],
+  promote_task: ["提升为待办", "promote task"],
+  review_task: ["送交审查", "review task"],
+  complete_wave: ["完成推进", "complete wave"],
+  no_change: ["无新输入", "no change"],
+};
+
+const RUN_STATUS_LABELS: Record<WaveRunStatus, readonly [string, string]> = {
+  queued: ["排队", "queued"],
+  running: ["运行中", "running"],
+  succeeded: ["成功", "succeeded"],
+  failed: ["失败", "failed"],
+  skipped: ["跳过", "skipped"],
+  interrupted: ["已中断", "interrupted"],
+};
+
+const REVIEW_STATUS_LABELS: Record<WaveReviewStatus, readonly [string, string]> = {
+  not_required: ["无需审批", "no review"],
+  pending: ["待审批", "pending review"],
+  approved: ["已批准", "approved"],
+  rejected: ["已拒绝", "rejected"],
+};
+
+const ARTIFACT_KIND_LABELS: Record<WaveArtifact["kind"], readonly [string, string]> = {
+  source: ["来源", "source"],
+  evidence: ["证据", "evidence"],
+  digest: ["摘要", "digest"],
+  proposal: ["候选", "proposal"],
+  deliverable: ["交付物", "deliverable"],
+  policy_change: ["策略调整", "policy change"],
+};
+
+function label(
+  language: TaskboardLanguage,
+  entry: readonly [string, string] | undefined,
+): string {
+  if (!entry) return "";
+  return language === "zh" ? entry[0] : entry[1];
+}
+
+function cadenceLabel(
+  cadence: WaveCadence,
+  language: TaskboardLanguage,
+): string {
+  if (cadence.type === "manual") return language === "zh" ? "手动触发" : "manual";
+  return language === "zh"
+    ? `每 ${cadence.intervalMinutes} 分钟`
+    : `every ${cadence.intervalMinutes} min`;
+}
+
+function executorLabel(wave: Wave, language: TaskboardLanguage): string {
+  if (wave.policy.executor.type === "local") {
+    return language === "zh" ? "本地执行" : "local executor";
+  }
+  const model = wave.policy.executor.model ?? "default";
+  return language === "zh" ? `Codex 研究 · ${model}` : `Codex research · ${model}`;
+}
+
+function relativeTime(value: string, locale: string): string {
+  const seconds = Math.round((new Date(value).getTime() - Date.now()) / 1000);
+  const formatter = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+  if (Math.abs(seconds) < 60) return formatter.format(seconds, "second");
+  const minutes = Math.round(seconds / 60);
+  if (Math.abs(minutes) < 60) return formatter.format(minutes, "minute");
+  const hours = Math.round(minutes / 60);
+  if (Math.abs(hours) < 24) return formatter.format(hours, "hour");
+  return formatter.format(Math.round(hours / 24), "day");
+}
+
+function exactTime(value: string, locale: string): string {
+  return new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" })
+    .format(new Date(value));
+}
+
+function messageFor(error: unknown): WavePanelError {
+  if (error instanceof ApiError) return error.message;
+  if (error instanceof Error) return error.message;
+  return ["操作未完成，请重试。", "The action could not be completed. Try again."];
+}
+
+const CADENCE_OPTIONS = [5, 10, 15, 30, 60] as const;
+
+export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePanelProps) {
+  const { language, locale, text } = useTaskboardI18n();
+  const [wavesList, setWavesList] = useState<Wave[] | null>(null);
+  const [wave, setWave] = useState<Wave | null>(null);
+  const [runs, setRuns] = useState<WaveRun[]>([]);
+  const [artifacts, setArtifacts] = useState<WaveArtifact[]>([]);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [objective, setObjective] = useState("");
+  const [executorType, setExecutorType] = useState<"local" | "codex-research">("local");
+  const [cadenceChoice, setCadenceChoice] = useState<"manual" | (typeof CADENCE_OPTIONS)[number]>("manual");
+  const [rejecting, setRejecting] = useState(false);
+  const [rejectReason, setRejectReason] = useState("");
+
+  const activeWaveVersion = task.activeWave?.version;
+  const currentWaveId = task.activeWave?.id ?? wavesList?.[0]?.id ?? null;
+  const pendingRun = runs.find((run) => run.reviewStatus === "pending") ?? null;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setWavesList(null);
+    listTaskWaves(task.id, controller.signal).then(
+      (nextWaves) => setWavesList(nextWaves),
+      (error) => {
+        if ((error as Error).name === "AbortError") return;
+        onError(messageFor(error));
+      },
+    );
+    return () => controller.abort();
+  }, [task.id, onError]);
+
+  useEffect(() => {
+    if (!currentWaveId) {
+      setWave(null);
+      setRuns([]);
+      setArtifacts([]);
+      return;
+    }
+    const controller = new AbortController();
+    void Promise.all([
+      getWave(currentWaveId, controller.signal),
+      listWaveRuns(currentWaveId, controller.signal),
+      listWaveArtifacts(currentWaveId, controller.signal),
+    ]).then(
+      ([nextWave, nextRuns, nextArtifacts]) => {
+        setWave(nextWave);
+        setRuns(nextRuns);
+        setArtifacts(nextArtifacts);
+      },
+      (error) => {
+        if ((error as Error).name === "AbortError") return;
+        onError(messageFor(error));
+      },
+    );
+    return () => controller.abort();
+  }, [currentWaveId, activeWaveVersion, onError]);
+
+  async function perform(action: string, mutate: () => Promise<void>) {
+    if (busy) return;
+    setBusy(action);
+    onError(null);
+    try {
+      await mutate();
+    } catch (error) {
+      onError(messageFor(error));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function submitCreate(event: { preventDefault: () => void }) {
+    event.preventDefault();
+    const trimmed = objective.trim();
+    if (!trimmed || busy) return;
+    void perform("create", async () => {
+      const cadence = cadenceChoice === "manual"
+        ? { type: "manual" as const }
+        : { type: "interval" as const, intervalMinutes: cadenceChoice };
+      const policy = executorType === "local"
+        ? { executor: { type: "local" as const } }
+        : {
+          executor: {
+            type: "codex-research" as const,
+            model: waveDefaults.model,
+            reasoningEffort: waveDefaults.reasoningEffort,
+          },
+        };
+      const result = await createTaskWave(task.id, {
+        kind: "research",
+        objective: trimmed,
+        cadence,
+        policy,
+      });
+      setWave(result.wave);
+      setWavesList((current) => current === null ? [result.wave] : [result.wave, ...current]);
+      setObjective("");
+      await onRefreshTask();
+    });
+  }
+
+  function applyRunResult(result: { wave: Wave; run: WaveRun }) {
+    setWave(result.wave);
+    setRuns((current) => [result.run, ...current.filter((run) => run.id !== result.run.id)]);
+  }
+
+  function submitReject(event: { preventDefault: () => void }) {
+    event.preventDefault();
+    const trimmed = rejectReason.trim();
+    if (!wave || !pendingRun || !trimmed || busy) return;
+    void perform("reject", async () => {
+      const result = await rejectWave(wave.id, {
+        runId: pendingRun.id,
+        version: wave.version,
+        reason: trimmed,
+      });
+      applyRunResult(result);
+      setRejecting(false);
+      setRejectReason("");
+      await onRefreshTask();
+    });
+  }
+
+  const statusLabel = wave ? waveStatusLabel(language, wave.status) : null;
+
+  return (
+    <section className="wave-section" aria-label={text("Wave 推进", "Wave progress")}>
+      <header className="wave-heading">
+        <h2>{text("Wave", "Wave")}</h2>
+        {wave && statusLabel && <span className={`wave-status is-${wave.status}`}>{statusLabel}</span>}
+      </header>
+
+      {wave === null && wavesList === null && !task.activeWave ? (
+        <div className="wave-loading" aria-busy="true"><i /><i /></div>
+      ) : !wave ? (
+        <form className="wave-create-form" onSubmit={submitCreate}>
+          <textarea
+            className="wave-create-objective"
+            rows={2}
+            value={objective}
+            placeholder={text("研究目标…", "Research objective…")}
+            aria-label={text("研究目标", "Research objective")}
+            onChange={(event) => setObjective(event.target.value)}
+          />
+          <div className="wave-create-options">
+            <select
+              value={executorType}
+              aria-label={text("执行器", "Executor")}
+              onChange={(event) => setExecutorType(event.target.value === "codex-research" ? "codex-research" : "local")}
+            >
+              <option value="local">{text("本地执行", "Local executor")}</option>
+              <option value="codex-research">{text("Codex 研究", "Codex research")}</option>
+            </select>
+            <select
+              value={cadenceChoice}
+              aria-label={text("推进节奏", "Cadence")}
+              onChange={(event) => {
+                const value = event.target.value;
+                setCadenceChoice(value === "manual"
+                  ? "manual"
+                  : Number(value) as (typeof CADENCE_OPTIONS)[number]);
+              }}
+            >
+              <option value="manual">{text("手动触发", "Manual")}</option>
+              {CADENCE_OPTIONS.map((minutes) => (
+                <option key={minutes} value={minutes}>
+                  {text(`每 ${minutes} 分钟`, `Every ${minutes} min`)}
+                </option>
+              ))}
+            </select>
+            {executorType === "codex-research" && (
+              <span className="wave-create-model">
+                {text(
+                  `模型 ${waveDefaults.model} · 推理 ${waveDefaults.reasoningEffort}`,
+                  `Model ${waveDefaults.model} · effort ${waveDefaults.reasoningEffort}`,
+                )}
+              </span>
+            )}
+          </div>
+          <button
+            className="button primary"
+            type="submit"
+            disabled={!objective.trim() || busy === "create"}
+          >
+            {busy === "create"
+              ? text("创建中…", "Creating…")
+              : text("创建研究 Wave", "Create research Wave")}
+          </button>
+        </form>
+      ) : wave && (
+        <div className="wave-current">
+          <p className="wave-objective">{wave.objective}</p>
+          <div className="wave-meta">
+            <span>{label(language, KIND_LABELS[wave.kind])}</span>
+            <span>{cadenceLabel(wave.cadence, language)}</span>
+            <span>{executorLabel(wave, language)}</span>
+            {wave.nextRunAt && (
+              <span title={exactTime(wave.nextRunAt, locale)}>
+                {text("下次推进 ", "next run ")}{relativeTime(wave.nextRunAt, locale)}
+              </span>
+            )}
+            {wave.failureCount > 0 && (
+              <span>{text(`失败 ${wave.failureCount} 次`, `${wave.failureCount} failures`)}</span>
+            )}
+            <span>{text(`Run ${runs.length} · Artifact ${artifacts.length}`, `Runs ${runs.length} · artifacts ${artifacts.length}`)}</span>
+          </div>
+
+          <div className="wave-actions">
+            {wave.status === "ready" && (
+              <>
+                <button
+                  className="button primary"
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => void perform("run", async () => {
+                    applyRunResult(await runWave(wave.id, wave.version));
+                    await onRefreshTask();
+                  })}
+                >
+                  {busy === "run" ? text("推进中…", "Running…") : text("立即推进", "Run now")}
+                </button>
+                <button
+                  className="button secondary"
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => void perform("pause", async () => {
+                    setWave((await pauseWave(wave.id, wave.version)).wave);
+                    await onRefreshTask();
+                  })}
+                >
+                  {busy === "pause" ? text("暂停中…", "Pausing…") : text("暂停", "Pause")}
+                </button>
+              </>
+            )}
+            {wave.status === "running" && (
+              <button className="button secondary" type="button" disabled>
+                {text("运行中…", "Running…")}
+              </button>
+            )}
+            {(wave.status === "paused" || wave.status === "blocked") && (
+              <button
+                className="button primary"
+                type="button"
+                disabled={busy !== null}
+                onClick={() => void perform("resume", async () => {
+                  setWave((await resumeWave(wave.id, wave.version)).wave);
+                  await onRefreshTask();
+                })}
+              >
+                {busy === "resume" ? text("恢复中…", "Resuming…") : text("恢复", "Resume")}
+              </button>
+            )}
+            {wave.status === "waiting_review" && pendingRun && (
+              <>
+                <button
+                  className="button primary"
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => void perform("approve", async () => {
+                    const requiresTaskVersion = pendingRun.decision === "promote_task"
+                      || pendingRun.decision === "review_task";
+                    const result = await approveWave(wave.id, {
+                      runId: pendingRun.id,
+                      version: wave.version,
+                      ...(requiresTaskVersion ? { taskVersion: task.version } : {}),
+                    });
+                    applyRunResult(result);
+                    await onRefreshTask();
+                  })}
+                >
+                  {busy === "approve" ? text("批准中…", "Approving…") : text("批准", "Approve")}
+                </button>
+                {!rejecting && (
+                  <button
+                    className="button secondary"
+                    type="button"
+                    disabled={busy !== null}
+                    onClick={() => setRejecting(true)}
+                  >
+                    {text("拒绝", "Reject")}
+                  </button>
+                )}
+              </>
+            )}
+          </div>
+
+          {wave.status === "waiting_review" && pendingRun && rejecting && (
+            <form className="wave-reject-form" onSubmit={submitReject}>
+              <textarea
+                rows={2}
+                value={rejectReason}
+                placeholder={text("拒绝原因（必填）…", "Rejection reason (required)…")}
+                aria-label={text("拒绝原因", "Rejection reason")}
+                onChange={(event) => setRejectReason(event.target.value)}
+              />
+              <div>
+                <button
+                  className="button secondary"
+                  type="button"
+                  disabled={busy !== null}
+                  onClick={() => {
+                    setRejecting(false);
+                    setRejectReason("");
+                  }}
+                >
+                  {text("取消", "Cancel")}
+                </button>
+                <button
+                  className="button danger"
+                  type="submit"
+                  disabled={!rejectReason.trim() || busy !== null}
+                >
+                  {busy === "reject" ? text("提交中…", "Submitting…") : text("确认拒绝", "Confirm rejection")}
+                </button>
+              </div>
+            </form>
+          )}
+
+          <ol className="wave-run-list">
+            {runs.map((run) => (
+              <li key={run.id} className={`wave-run-item is-${run.status}`}>
+                <div className="wave-run-head">
+                  <span className="wave-run-status">{label(language, RUN_STATUS_LABELS[run.status])}</span>
+                  {run.decision && (
+                    <span className="wave-run-decision">{label(language, DECISION_LABELS[run.decision])}</span>
+                  )}
+                  {run.reviewStatus !== "not_required" && (
+                    <span className="wave-run-review">{label(language, REVIEW_STATUS_LABELS[run.reviewStatus])}</span>
+                  )}
+                  <time title={exactTime(run.startedAt, locale)}>{relativeTime(run.startedAt, locale)}</time>
+                </div>
+                <div className="wave-run-detail">
+                  {run.summary && <p>{run.summary}</p>}
+                  {run.error && <p className="wave-run-error">{run.error}</p>}
+                  {run.reviewReason && <p className="wave-run-review-note">{run.reviewReason}</p>}
+                </div>
+                {artifacts
+                  .filter((artifact) => artifact.runId === run.id)
+                  .map((artifact) => (
+                    <details className="wave-artifact" key={artifact.id}>
+                      <summary>
+                        {label(language, ARTIFACT_KIND_LABELS[artifact.kind])}
+                        {" · "}
+                        <time title={exactTime(artifact.createdAt, locale)}>
+                          {relativeTime(artifact.createdAt, locale)}
+                        </time>
+                      </summary>
+                      <pre>{JSON.stringify(artifact.content, null, 2)}</pre>
+                    </details>
+                  ))}
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+    </section>
+  );
+}
