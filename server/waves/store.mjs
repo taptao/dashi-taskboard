@@ -99,6 +99,7 @@ function ingressFromRow(row) {
     metadata: parsed(row.metadata_json),
     contentHash: row.content_hash,
     createdAt: row.created_at,
+    sequence: row.sequence,
   };
 }
 
@@ -325,10 +326,11 @@ export class WaveStore {
         throw waveError("WAVE_NOT_FOUND", `Wave '${waveId}' does not exist`);
       }
       const insert = this.database.prepare(`
-        INSERT OR IGNORE INTO wave_ingress_items (
+        INSERT INTO wave_ingress_items (
           id, wave_id, provider, external_id, dedupe_key, observed_at, title, body,
           source_url, tags_json, metadata_json, content_hash, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(wave_id, provider, dedupe_key) DO NOTHING
       `);
       for (const item of items) {
         if (!item || typeof item !== "object") throw new Error("Ingress item must be an object");
@@ -349,18 +351,17 @@ export class WaveStore {
 
   listPendingIngress(waveId, cursor, limit) {
     const safeLimit = Math.max(1, Math.min(Number.isInteger(limit) ? limit : 20, 100));
-    const cursorCreatedAt = cursor?.createdAt ?? null;
-    const cursorId = cursor?.id ?? null;
-    const rows = cursorCreatedAt === null || cursorId === null
+    const sequence = cursor?.sequence ?? null;
+    const rows = sequence === null
       ? this.database.prepare(`
-        SELECT * FROM wave_ingress_items WHERE wave_id = ?
-        ORDER BY created_at, id LIMIT ?
+        SELECT *, rowid AS sequence FROM wave_ingress_items WHERE wave_id = ?
+        ORDER BY rowid LIMIT ?
       `).all(waveId, safeLimit)
       : this.database.prepare(`
-        SELECT * FROM wave_ingress_items
-        WHERE wave_id = ? AND (created_at > ? OR (created_at = ? AND id > ?))
-        ORDER BY created_at, id LIMIT ?
-      `).all(waveId, cursorCreatedAt, cursorCreatedAt, cursorId, safeLimit);
+        SELECT *, rowid AS sequence FROM wave_ingress_items
+        WHERE wave_id = ? AND rowid > ?
+        ORDER BY rowid LIMIT ?
+      `).all(waveId, sequence, safeLimit);
     return rows.map(ingressFromRow);
   }
 
