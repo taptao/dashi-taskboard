@@ -201,9 +201,9 @@ export class WaveService {
     if (this.completions.has(run.id)) return run;
     const completion = this.#completeRun(run, claimedWave);
     this.completions.set(run.id, completion);
-    completion.finally(() => {
+    void completion.finally(() => {
       this.activeExecutors.delete(run.id);
-    });
+    }).catch(() => {});
     return run;
   }
 

@@ -31,6 +31,7 @@ import { ApiError, TaskboardDatabase } from "./database.mjs";
 import { createJiraConfigStore } from "./jira-config.mjs";
 import { createJiraIntegration } from "./jira-integration.mjs";
 import { ProjectSummaryService } from "./project-summary.mjs";
+import { WaveScheduler } from "./waves/scheduler.mjs";
 import { WaveService } from "./waves/service.mjs";
 import { CodexResearchExecutor } from "./waves/executors/codex-research.mjs";
 import { executeLocal } from "./waves/executors/local.mjs";
@@ -1654,14 +1655,16 @@ export function createTaskboardServer(options = {}) {
     env: codexProcessEnvironment,
     skillPath: resolved.skillPath,
   });
+  const now = options.now ?? (() => new Date());
   const waves = new WaveService({
     database,
     store: database.waves,
     executors: { local: executeLocal, "codex-research": codexResearch },
     emit: (type, payload) => events.emit(type, payload),
-    now: options.now ?? (() => new Date()),
+    now,
     leaseOwner: `taskboard:${process.pid}`,
   });
+  const scheduler = new WaveScheduler({ service: waves, now });
   let clientStorageWrite = Promise.resolve();
 
   async function readClientStorage() {
@@ -3264,6 +3267,7 @@ export function createTaskboardServer(options = {}) {
   return {
     database,
     aiChat,
+    scheduler,
     waves,
     server,
     options: resolved,
@@ -3289,9 +3293,11 @@ export function createTaskboardServer(options = {}) {
         else server.listen({ fd });
       });
       listening = true;
+      scheduler.start();
       return server.address();
     },
     async close() {
+      scheduler.stop();
       const serverClosed = listening
         ? new Promise((resolve, reject) => {
             server.close((error) => error ? reject(error) : resolve());
@@ -3300,11 +3306,11 @@ export function createTaskboardServer(options = {}) {
       events.close();
       for (const response of aiEventResponses) response.end();
       aiEventResponses.clear();
+      await waves.close();
       await aiChat.close();
       await projectSummary.close();
       await serverClosed;
       listening = false;
-      await waves.close();
       database.close();
     },
   };
