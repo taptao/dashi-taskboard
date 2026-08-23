@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import {
   WAVE_KINDS,
@@ -117,7 +117,7 @@ export class WaveStore {
       CREATE TABLE IF NOT EXISTS task_waves (
         id TEXT PRIMARY KEY,
         task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-        kind TEXT NOT NULL CHECK (kind IN ('research','execution','monitor')),
+        kind TEXT NOT NULL CHECK (kind IN ('research','execution','monitor','coffee-review')),
         objective TEXT NOT NULL,
         status TEXT NOT NULL CHECK (status IN (
           'draft','ready','running','waiting_review','blocked','paused','completed','canceled'
@@ -168,7 +168,8 @@ export class WaveStore {
         wave_id TEXT NOT NULL REFERENCES task_waves(id) ON DELETE CASCADE,
         run_id TEXT NOT NULL REFERENCES wave_runs(id) ON DELETE CASCADE,
         kind TEXT NOT NULL CHECK (kind IN (
-          'source','evidence','digest','proposal','deliverable','policy_change'
+          'source','evidence','digest','proposal','deliverable','policy_change',
+          'coffee-review-candidate','coffee-decision'
         )),
         content_json TEXT NOT NULL,
         external_url TEXT,
@@ -199,6 +200,99 @@ export class WaveStore {
       CREATE INDEX IF NOT EXISTS wave_artifacts_wave_created ON wave_artifacts(wave_id, created_at);
       CREATE INDEX IF NOT EXISTS wave_ingress_items_wave_created ON wave_ingress_items(wave_id, created_at);
     `);
+    this.#migrateWaveKinds();
+    this.#migrateArtifactKinds();
+  }
+
+  #tableSql(name) {
+    return this.database.prepare(`
+      SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = ?
+    `).get(name)?.sql ?? "";
+  }
+
+  #migrateWaveKinds() {
+    if (this.#tableSql("task_waves").includes("'coffee-review'")) return;
+    this.database.exec("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE");
+    try {
+      this.database.exec(`
+        CREATE TABLE task_waves_kind_migration (
+          id TEXT PRIMARY KEY,
+          task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+          kind TEXT NOT NULL CHECK (kind IN ('research','execution','monitor','coffee-review')),
+          objective TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN (
+            'draft','ready','running','waiting_review','blocked','paused','completed','canceled'
+          )),
+          cadence_json TEXT NOT NULL,
+          policy_json TEXT NOT NULL,
+          cursor_json TEXT,
+          next_run_at TEXT,
+          failure_count INTEGER NOT NULL DEFAULT 0 CHECK (failure_count >= 0),
+          version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+        INSERT INTO task_waves_kind_migration (
+          id, task_id, kind, objective, status, cadence_json, policy_json,
+          cursor_json, next_run_at, failure_count, version, created_at, updated_at
+        )
+        SELECT
+          id, task_id, kind, objective, status, cadence_json, policy_json,
+          cursor_json, next_run_at, failure_count, version, created_at, updated_at
+        FROM task_waves;
+        DROP TABLE task_waves;
+        ALTER TABLE task_waves_kind_migration RENAME TO task_waves;
+        CREATE UNIQUE INDEX task_waves_one_owner
+          ON task_waves(task_id)
+          WHERE status IN ('ready','running','waiting_review','blocked','paused');
+        CREATE INDEX task_waves_next_run_status ON task_waves(next_run_at, status);
+      `);
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    } finally {
+      this.database.exec("PRAGMA foreign_keys = ON");
+    }
+  }
+
+  #migrateArtifactKinds() {
+    if (this.#tableSql("wave_artifacts").includes("'coffee-decision'")) return;
+    this.database.exec("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE");
+    try {
+      this.database.exec(`
+        CREATE TABLE wave_artifacts_kind_migration (
+          id TEXT PRIMARY KEY,
+          wave_id TEXT NOT NULL REFERENCES task_waves(id) ON DELETE CASCADE,
+          run_id TEXT NOT NULL REFERENCES wave_runs(id) ON DELETE CASCADE,
+          kind TEXT NOT NULL CHECK (kind IN (
+            'source','evidence','digest','proposal','deliverable','policy_change',
+            'coffee-review-candidate','coffee-decision'
+          )),
+          content_json TEXT NOT NULL,
+          external_url TEXT,
+          content_hash TEXT NOT NULL,
+          created_at TEXT NOT NULL
+        );
+        INSERT INTO wave_artifacts_kind_migration (
+          id, wave_id, run_id, kind, content_json, external_url, content_hash, created_at
+        )
+        SELECT
+          id, wave_id, run_id, kind, content_json, external_url, content_hash, created_at
+        FROM wave_artifacts;
+        DROP TABLE wave_artifacts;
+        ALTER TABLE wave_artifacts_kind_migration RENAME TO wave_artifacts;
+        CREATE UNIQUE INDEX wave_artifacts_content_once
+          ON wave_artifacts(wave_id, kind, content_hash);
+        CREATE INDEX wave_artifacts_wave_created ON wave_artifacts(wave_id, created_at);
+      `);
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    } finally {
+      this.database.exec("PRAGMA foreign_keys = ON");
+    }
   }
 
   createWave({ taskId, kind, objective, status, cadence, policy, actor }) {
@@ -665,4 +759,171 @@ export class WaveStore {
       throw error;
     }
   }
+
+  listPendingCoffeeDecisions() {
+    return this.database.prepare(`
+      SELECT a.*, w.task_id, w.version AS wave_version
+      FROM wave_artifacts a
+      JOIN task_waves w ON w.id = a.wave_id
+      WHERE a.kind = 'coffee-decision'
+        AND a.content_json LIKE '%"status":"pending_remote"%'
+      ORDER BY a.created_at ASC
+    `).all().map((row) => ({
+      artifact: artifactFromRow(row),
+      taskId: row.task_id,
+      waveVersion: row.wave_version,
+    }));
+  }
+
+  recordCoffeeDecision({
+    waveId, runId, artifactId, decisionId, entityId, action,
+    expectedVersion, actor,
+  }) {
+    const timestamp = now();
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const existing = this.database.prepare(`
+        SELECT id FROM wave_artifacts WHERE wave_id = ? AND kind = 'coffee-decision'
+          AND content_json LIKE ?
+      `).all(waveId, `%${decisionId}%`).map((row) => row.id);
+      if (existing.length > 0) {
+        this.database.exec("COMMIT");
+        return existing[0];
+      }
+      const artifactId2 = randomUUID();
+      const content = {
+        record: "coffee-decision",
+        decisionId,
+        entityId,
+        action,
+        expectedVersion,
+        status: "pending_remote",
+      };
+      this.database.prepare(`
+        INSERT INTO wave_artifacts (
+          id, wave_id, run_id, kind, content_json, external_url, content_hash, created_at
+        ) VALUES (?, ?, ?, 'coffee-decision', ?, NULL, ?, ?)
+      `).run(
+        artifactId2, waveId, runId, json(content),
+        `sha256:${contentHashOf(content)}`, timestamp,
+      );
+      const task = this.database.prepare(`
+        SELECT task_id FROM task_waves WHERE id = ?
+      `).get(waveId);
+      if (task) {
+        this.database.prepare(`
+          INSERT INTO task_activities (
+            id, task_id, actor_type, actor_id, actor_name, actor_avatar_url, changes, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          randomUUID(), task.task_id, actor?.type ?? "user", actor?.id ?? "local-user",
+          actor?.name ?? "本地用户", actor?.avatarUrl ?? null,
+          json([{
+            field: "coffeeReview",
+            before: null,
+            after: {
+              waveId, runId, artifactId, decisionId, entityId, action,
+              status: "pending_remote",
+            },
+          }]),
+          timestamp,
+        );
+      }
+      this.database.exec("COMMIT");
+      return artifactId2;
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  resolveCoffeeDecision({ artifactId, status, remoteVersion, verified, targetEntityId, error }) {
+    const timestamp = now();
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const artifact = this.database.prepare(`
+        SELECT * FROM wave_artifacts WHERE id = ? AND kind = 'coffee-decision'
+      `).get(artifactId);
+      if (!artifact) throw waveError("ARTIFACT_NOT_FOUND", `Coffee decision artifact '${artifactId}' does not exist`);
+      const content = parsed(artifact.content_json);
+      this.database.prepare(`
+        UPDATE wave_artifacts
+        SET content_json = ?, content_hash = ?, created_at = created_at
+        WHERE id = ?
+      `).run(
+        json({
+          ...content,
+          status,
+          ...(remoteVersion === undefined ? {} : { remoteVersion }),
+          ...(verified === undefined ? {} : { verified }),
+          ...(targetEntityId === undefined ? {} : { targetEntityId }),
+          ...(error === undefined ? {} : { error }),
+        }),
+        `sha256:${contentHashOf({ ...content, status })}`,
+        artifactId,
+      );
+      this.database.exec("COMMIT");
+      return this.database.prepare("SELECT * FROM wave_artifacts WHERE id = ?").get(artifactId);
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  completeCoffeeWave({ waveId, taskVersion }) {
+    const timestamp = now();
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const wave = this.database.prepare("SELECT * FROM task_waves WHERE id = ?").get(waveId);
+      if (!wave) throw waveError("WAVE_NOT_FOUND", `Wave '${waveId}' does not exist`);
+      const task = this.database.prepare("SELECT * FROM tasks WHERE id = ?").get(wave.task_id);
+      if (!task || task.version !== taskVersion) {
+        throw waveError("VERSION_CONFLICT", `Task '${wave.task_id}' has changed`);
+      }
+      const pending = this.database.prepare(`
+        SELECT COUNT(*) AS count FROM wave_artifacts
+        WHERE wave_id = ? AND kind = 'coffee-decision'
+          AND content_json LIKE '%"status":"applied"%'
+      `).get(waveId).count;
+      const candidates = this.database.prepare(`
+        SELECT COUNT(*) AS count FROM wave_artifacts
+        WHERE wave_id = ? AND kind = 'coffee-review-candidate'
+      `).get(waveId).count;
+      if (pending < candidates) {
+        this.database.exec("COMMIT");
+        return { wave: this.getWave(waveId), task: this.database.prepare("SELECT * FROM tasks WHERE id = ?").get(wave.task_id), completed: false };
+      }
+      this.database.prepare(`
+        UPDATE task_waves SET status = 'completed', version = version + 1, updated_at = ?
+        WHERE id = ?
+      `).run(timestamp, waveId);
+      this.database.prepare(`
+        UPDATE tasks SET status = 'done', version = version + 1, updated_at = ?
+        WHERE id = ? AND version = ?
+      `).run(timestamp, wave.task_id, taskVersion);
+      this.database.exec("COMMIT");
+      return {
+        wave: this.getWave(waveId),
+        task: this.database.prepare("SELECT * FROM tasks WHERE id = ?").get(wave.task_id),
+        completed: true,
+      };
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+}
+
+function contentHashOf(content) {
+  return createHash("sha256").update(stableJson(content)).digest("hex");
+}
+
+function stableJson(value) {
+  if (Array.isArray(value)) return `[${value.map(stableJson).join(",")}]`;
+  if (value !== null && typeof value === "object") {
+    return `{${Object.keys(value).sort().map((key) => (
+      `${JSON.stringify(key)}:${stableJson(value[key])}`
+    )).join(",")}}`;
+  }
+  return JSON.stringify(value);
 }
