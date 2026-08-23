@@ -392,7 +392,7 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
                 {busy === "resume" ? text("恢复中…", "Resuming…") : text("恢复", "Resume")}
               </button>
             )}
-            {wave.status === "waiting_review" && pendingRun && (
+            {wave.status === "waiting_review" && pendingRun && wave.kind !== "coffee-review" && (
               <>
                 <button
                   className="button primary"

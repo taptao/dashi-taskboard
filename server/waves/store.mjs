@@ -880,16 +880,38 @@ export class WaveStore {
       if (!task || task.version !== taskVersion) {
         throw waveError("VERSION_CONFLICT", `Task '${wave.task_id}' has changed`);
       }
-      const pending = this.database.prepare(`
-        SELECT COUNT(*) AS count FROM wave_artifacts
-        WHERE wave_id = ? AND kind = 'coffee-decision'
-          AND content_json LIKE '%"status":"applied"%'
-      `).get(waveId).count;
+      // 只统计最新 Run 的批次:旧 Run 的候选属于历史批次,不参与完成判定。
+      const latestRun = this.database.prepare(`
+        SELECT id FROM wave_runs WHERE wave_id = ? ORDER BY started_at DESC, id DESC LIMIT 1
+      `).get(waveId);
+      if (!latestRun) {
+        this.database.exec("COMMIT");
+        return { wave: this.getWave(waveId), task: this.database.prepare("SELECT * FROM tasks WHERE id = ?").get(wave.task_id), completed: false };
+      }
+      const runId = latestRun.id;
       const candidates = this.database.prepare(`
         SELECT COUNT(*) AS count FROM wave_artifacts
-        WHERE wave_id = ? AND kind = 'coffee-review-candidate'
-      `).get(waveId).count;
-      if (pending < candidates) {
+        WHERE wave_id = ? AND run_id = ? AND kind = 'coffee-review-candidate'
+      `).get(waveId, runId).count;
+      const applied = this.database.prepare(`
+        SELECT COUNT(*) AS count FROM wave_artifacts
+        WHERE wave_id = ? AND run_id = ? AND kind = 'coffee-decision'
+          AND content_json LIKE '%"status":"applied"%'
+      `).get(waveId, runId).count;
+      const decided = this.database.prepare(`
+        SELECT COUNT(*) AS count FROM wave_artifacts
+        WHERE wave_id = ? AND run_id = ? AND kind = 'coffee-decision'
+      `).get(waveId, runId).count;
+      if (decided < candidates) {
+        this.database.exec("COMMIT");
+        return { wave: this.getWave(waveId), task: this.database.prepare("SELECT * FROM tasks WHERE id = ?").get(wave.task_id), completed: false };
+      }
+      if (applied < candidates) {
+        // 批次已全部裁决但存在版本冲突:Wave 回 ready,允许重新推进获取新批次。
+        this.database.prepare(`
+          UPDATE task_waves SET status = 'ready', version = version + 1, updated_at = ?
+          WHERE id = ?
+        `).run(timestamp, waveId);
         this.database.exec("COMMIT");
         return { wave: this.getWave(waveId), task: this.database.prepare("SELECT * FROM tasks WHERE id = ?").get(wave.task_id), completed: false };
       }

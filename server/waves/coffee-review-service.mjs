@@ -83,6 +83,7 @@ export class CoffeeReviewService {
         status: "version_conflict",
         error: "Coffee Catalog 版本冲突",
       });
+      const completion = this.store.completeCoffeeWave({ waveId, taskVersion });
       const current = this.store.getWave(waveId);
       this.emit("wave.updated", { projectId: this.#projectIdOf(wave), taskId: wave.taskId, waveId });
       return {
@@ -90,6 +91,7 @@ export class CoffeeReviewService {
         conflict: true,
         artifactId: decisionArtifactId,
         wave: current,
+        completed: completion.completed,
       };
     }
     this.store.resolveCoffeeDecision({
