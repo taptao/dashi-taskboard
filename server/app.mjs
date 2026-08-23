@@ -2593,7 +2593,7 @@ export function createTaskboardServer(options = {}) {
               ...input,
               actor: actorFromRequest(request),
             });
-            return sendJson(response, result.conflict ? 409 : 200, {
+            return sendJson(response, 200, {
               ...result,
               wave: result.wave ?? waves.getWave(waveId),
             });

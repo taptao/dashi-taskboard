@@ -1,6 +1,12 @@
 import { requestTaskboard } from "../api";
 import type { Task } from "../types";
-import type { Wave, WaveArtifact, WaveCreateInput, WaveRun } from "./types";
+import type {
+  CoffeeDecisionInput,
+  Wave,
+  WaveArtifact,
+  WaveCreateInput,
+  WaveRun,
+} from "./types";
 
 export async function listTaskWaves(taskId: string, signal?: AbortSignal): Promise<Wave[]> {
   const data = await requestTaskboard<{ waves: Wave[] }>(
@@ -131,4 +137,29 @@ export async function ingestWaveInput(
     },
   );
   return data;
+}
+
+export async function submitCoffeeDecision(
+  waveId: string,
+  input: CoffeeDecisionInput,
+): Promise<{
+  ok: boolean;
+  conflict?: boolean;
+  completed?: boolean;
+  artifactId?: string;
+  wave: Wave;
+}> {
+  return requestTaskboard<{
+    ok: boolean;
+    conflict?: boolean;
+    completed?: boolean;
+    artifactId?: string;
+    wave: Wave;
+  }>(
+    `/api/waves/${encodeURIComponent(waveId)}/actions/coffee-decision`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
 }

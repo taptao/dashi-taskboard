@@ -11563,3 +11563,172 @@ kbd {
   max-height: 280px;
   overflow: auto;
 }
+
+/* Coffee review candidates */
+.coffee-candidate-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.coffee-candidate {
+  padding: 10px 12px;
+  border: var(--border-hairline) solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.coffee-candidate.is-duplicate_suspect {
+  border-color: var(--border-strong);
+}
+
+.coffee-candidate.is-anomaly {
+  border-left: 3px solid var(--warning);
+}
+
+.coffee-candidate-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+
+.coffee-candidate-head h4 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.coffee-candidate-category {
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
+}
+
+.coffee-candidate.is-anomaly .coffee-candidate-category {
+  background: var(--warning);
+  color: #3a2e00;
+}
+
+.coffee-decision-status {
+  margin-left: auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
+  background: var(--surface-muted);
+  color: var(--text-secondary);
+}
+
+.coffee-decision-status.is-applied {
+  background: var(--success);
+  color: #ffffff;
+}
+
+.coffee-decision-status.is-version_conflict {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.coffee-candidate-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 0;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.coffee-candidate-meta div {
+  display: flex;
+  gap: 4px;
+}
+
+.coffee-candidate-meta dt {
+  color: var(--text-tertiary);
+}
+
+.coffee-candidate-meta dd {
+  margin: 0;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+
+.coffee-candidate p {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-primary);
+  overflow-wrap: anywhere;
+}
+
+.coffee-candidate-recommendation {
+  color: var(--accent);
+}
+
+.coffee-candidate-missing strong,
+.coffee-candidate-conflicts strong,
+.coffee-candidate-duplicates strong,
+.coffee-candidate-evidence strong,
+.coffee-candidate-uncertainties strong {
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.coffee-decision-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.coffee-decision-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: var(--border-hairline) solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-muted);
+}
+
+.coffee-decision-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.coffee-decision-field textarea,
+.coffee-decision-field select {
+  width: 100%;
+  padding: 5px 7px;
+  border: var(--border-hairline) solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text-primary);
+  font-size: 12px;
+  font-family: inherit;
+  resize: vertical;
+}
+
+.coffee-decision-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.coffee-decision-conflict {
+  color: var(--danger);
+  font-size: 12px;
+}
