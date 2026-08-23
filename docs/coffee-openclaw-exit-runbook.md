@@ -84,3 +84,21 @@ systemctl enable --now coffee_knowledge_api.service
   (该实体 2 行决定分别为旧冲突测试与本次验收,decisionId 不同);
   正式 API 列表/详情可见(v1,含来源)。
 - 历史数据保留:jobs.json 备份、OpenClaw 源目录、catalog-data 均未删除。
+
+## 域名侧切换(frp,2026-08-23 用户授权)
+
+拓扑:api.compassway.fun → 106.54.239.24(frps:18080)→ frp 隧道 → 192.168.31.150:8002(独立 Coffee Catalog)。
+
+- 备份:`/root/github/docker/frpc/frpc.ini.coffee-cutover-2026-08-23.bak`。
+- frpc.ini `local_port` 8000 → 8002;重启 frpc 容器(host 网络)。
+- 独立目录部署到远端:`/root/study/coffee-catalog`(rsync,排除 .venv/.git;raw 2694 文件)。
+- 远端 venv:python3.12 + requirements + harbor editable;systemd 单元
+  `/etc/systemd/system/coffee_catalog_api.service`(127.0.0.1:8002,Restart=always)。
+- 公网验证:healthz ok;`/v1/public/bean-entities` 8 条 verified;详情含来源。
+- 数据同步:远端 catalog-data 为 Mac 工作区同步副本;数据变更后需 rsync 同步(见下)。
+
+## 同步与恢复
+
+- 数据同步:`rsync -a /Users/tmw/study/coffee-catalog/catalog-data/ 192.168.31.150:/root/study/coffee-catalog/catalog-data/`
+- 域名回滚:还原 `frpc.ini.coffee-cutover-2026-08-23.bak` → `docker restart a658731bb749`。
+- 旧 API 恢复:`systemctl enable --now coffee_knowledge_api.service`(隧道需同时指回 8000)。
