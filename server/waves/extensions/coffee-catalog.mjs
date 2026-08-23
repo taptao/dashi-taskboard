@@ -60,4 +60,17 @@ export class CoffeeCatalogAdapter {
       },
     );
   }
+
+  async ingestMaterial(input) {
+    return this.#request("/v1/review-materials", {
+      method: "POST",
+      body: JSON.stringify({
+        sourceType: input.sourceType,
+        ...(input.sourceUrl === undefined ? {} : { sourceUrl: input.sourceUrl }),
+        ...(input.sourceRef === undefined ? {} : { sourceRef: input.sourceRef }),
+        ...(input.title === undefined ? {} : { title: input.title }),
+        ...(input.content === undefined ? {} : { content: input.content }),
+      }),
+    });
+  }
 }
