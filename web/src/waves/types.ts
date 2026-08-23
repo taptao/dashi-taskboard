@@ -50,6 +50,11 @@ export interface WavePolicy {
     model: string | null;
     reasoningEffort: string | null;
     sandbox: "read-only";
+  } | {
+    type: "codex-task";
+    model: string | null;
+    reasoningEffort: string | null;
+    sandbox: "workspace-write";
   };
   limits: {
     maxInputs: number;

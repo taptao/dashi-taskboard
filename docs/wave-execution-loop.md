@@ -25,7 +25,8 @@
 1. **研究立项**:任务 backlog 上创建研究 Wave(codex-research),运行,人工批准
    `promote_task` → 任务到 todo。
 2. **创建执行 Wave**:任务详情 Wave 区域 → 创建表单 → Wave 类型选"执行",
-   执行器选"Codex 执行" → 创建。
+   执行器选"Codex 执行" → 创建。若任务已有 completed/canceled 历史 Wave,
+   先点"创建下一条 Wave";历史 Run 与 Artifact 仍保留。
 3. **推进**:点"立即推进"(或等定时节奏)。任务被认领为 in_progress,
    Codex 在任务绑定的 worktree/工作区以 workspace-write 执行。
 4. **验收**:Codex 完成出 `review_task`,Wave 进入待决策;人工批准后任务
@@ -73,7 +74,9 @@
 
 - 复用 `spawnCodexTurn` 等现有 Codex 进程基础设施,不复制 spawn 逻辑。
 - 执行回合为 ephemeral、workspace-write、approval never;不写 `ai_chat_*` 表。
-- 任务会话绑定(binding)/分支/worktree 规则沿用现有 Taskboard 语义;
-  阶段二不做候选自动物化、不做外部发布、不做 `in_review → done` 自动推进。
+- 执行目录按任务已绑定的 worktree → 任务线程 workspace → 项目 workspace 顺序解析;
+  `codex-task` 是服务端拥有的独立 ephemeral Run,不会创建、恢复或改写可见的
+  Codex 任务会话。阶段二不做候选自动物化、不做外部发布、不做
+  `in_review → done` 自动推进。
 - 阶段二完成后,旧自动化 Prompt 的"扫描全部 todo"迁移到 Wave API 属后续发布周期,
   当前兼容入口保留。

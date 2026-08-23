@@ -106,6 +106,9 @@ function executorLabel(wave: Wave, language: TaskboardLanguage): string {
     return language === "zh" ? "本地执行" : "local executor";
   }
   const model = wave.policy.executor.model ?? "default";
+  if (wave.policy.executor.type === "codex-task") {
+    return language === "zh" ? `Codex 执行 · ${model}` : `Codex task · ${model}`;
+  }
   return language === "zh" ? `Codex 研究 · ${model}` : `Codex research · ${model}`;
 }
 
@@ -146,15 +149,20 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
   const [cadenceChoice, setCadenceChoice] = useState<"manual" | (typeof CADENCE_OPTIONS)[number]>("manual");
   const [rejecting, setRejecting] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
+  const [creatingNext, setCreatingNext] = useState(false);
 
   const activeWaveVersion = task.activeWave?.version;
   const currentWaveId = task.activeWave?.id ?? wavesList?.[0]?.id ?? null;
   const pendingRun = runs.find((run) => run.reviewStatus === "pending") ?? null;
-  const showCreateForm = wave === null && !task.activeWave
-    && wavesList !== null && wavesList.length === 0;
+  const showCreateForm = !task.activeWave && wavesList !== null
+    && (wavesList.length === 0 || creatingNext);
+  const canCreateNext = !task.activeWave && wave !== null
+    && (wave.status === "completed" || wave.status === "canceled")
+    && !creatingNext;
 
   useEffect(() => {
     const controller = new AbortController();
+    setCreatingNext(false);
     setWavesList(null);
     listTaskWaves(task.id, controller.signal).then(
       (nextWaves) => setWavesList(nextWaves),
@@ -231,6 +239,7 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
       });
       setWave(result.wave);
       setWavesList((current) => current === null ? [result.wave] : [result.wave, ...current]);
+      setCreatingNext(false);
       setObjective("");
       await onRefreshTask();
     });
@@ -286,6 +295,15 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
       <header className="wave-heading">
         <h2>{text("Wave", "Wave")}</h2>
         {wave && statusLabel && <span className={`wave-status is-${wave.status}`}>{statusLabel}</span>}
+        {canCreateNext && (
+          <button
+            className="button secondary"
+            type="button"
+            onClick={() => setCreatingNext(true)}
+          >
+            {text("创建下一条 Wave", "Create next Wave")}
+          </button>
+        )}
       </header>
 
       {wave === null && !showCreateForm ? (
@@ -366,6 +384,16 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
               ? text("创建中…", "Creating…")
               : text("创建 Wave", "Create Wave")}
           </button>
+          {creatingNext && (
+            <button
+              className="button secondary"
+              type="button"
+              disabled={busy !== null}
+              onClick={() => setCreatingNext(false)}
+            >
+              {text("取消", "Cancel")}
+            </button>
+          )}
         </form>
       ) : wave && (
         <div className="wave-current">
