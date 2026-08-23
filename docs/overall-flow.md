@@ -1,0 +1,120 @@
+# 咖啡 × Wave 整体流程总览
+
+更新时间:2026-08-23。本文把 Wave 核心、咖啡素材闭环、小程序消费、
+执行闭环与旧机制退出串成一条完整的业务主线,说明各部件如何配合。
+
+## 1. 系统组成
+
+```text
+┌─────────────────────────────────────────────────────────────┐
+│ 微信小程序(coffee-brew-log,独立工作区)                        │
+│   豆子图谱/档案列表/详情 ← 只读正式档案 API                   │
+└──────────────┬──────────────────────────────────────────────┘
+               │ https://api.compassway.fun(公网) 或 本地 127.0.0.1:8002
+               ▼
+┌─────────────────────────────────────────────────────────────┐
+│ Coffee Catalog(独立 FastAPI/SQLite,/Users/tmw/study/coffee-catalog)│
+│   正式档案(verified-only 公开 API)                            │
+│   审核候选/证据/决定(幂等 decisionId)                         │
+│   素材入口 review-materials(手动链接/历史素材)                │
+│   部署:Mac 本地 8002 + 远端 192.168.31.150:8002(systemd)     │
+└──────────────┬──────────────────────────────────────────────┘
+               │ COFFEE_CATALOG_BASE_URL
+               ▼
+┌─────────────────────────────────────────────────────────────┐
+│ Taskboard(Wave 引擎,本地 SQLite)                              │
+│   研究波 codex-research → 立项门 → todo                       │
+│   执行波 codex-task → 认领(in_progress)→ 验收门 → in_review  │
+│   咖啡审核波 coffee-review → 五类人工决定 → 正式档案          │
+│   定时调度/重启恢复/旧自动化所有权规则                        │
+└─────────────────────────────────────────────────────────────┘
+```
+
+旧 OpenClaw 咖啡机制(远端 cron + 旧 API)已于 2026-08-23 停用归档,
+历史数据与备份保留,可回滚。
+
+## 2. 三条主线
+
+### A. 研究 → 执行闭环(通用 Wave 主线)
+
+```text
+backlog 任务
+  → 创建研究 Wave(本地或 Codex 研究执行器)
+  → 运行:整理素材/调研 → wait_user / promote_task
+  → 人工批准 promote_task → 任务到 todo,研究波完成
+  → 创建执行 Wave(codex-task;完成后界面提供"创建下一条 Wave")
+  → 运行:原子认领(任务 in_progress)+ Codex 工作区可写执行
+  → 完成出 review_task → 人工批准 → 任务 in_review,执行波完成
+  → 失败/拒绝/无输入 → 任务回 todo,可重试
+```
+
+人工门:只有用户能批准 `backlog → todo` 与 `in_progress → in_review`;
+`in_review → done` 始终由用户完成。执行波拥有任务期间,
+旧自动化按 `activeWave.ownsTask` 跳过,不会双头认领。
+
+### B. 咖啡素材 → 正式档案 → 小程序消费(咖啡主线)
+
+```text
+素材(手动链接 / 历史 raw 素材)
+  → POST /v1/review-materials(幂等,materialId + 候选匹配)
+  → Wave Ingress(metadata.materialId)
+  → 咖啡审核波运行:2 完整 + 2 疑似重复 + 1 异常 候选 + Codex 分析
+  → 界面五类人工决定:批准 / 修改后批准 / 合并 / 继续补充 / 拒绝发布
+  → 决定幂等回写 Coffee(decisionId;版本冲突 409 → 冲突 Artifact)
+  → 全部裁决:批准者进入正式档案(is_verified=1)
+  → 小程序豆子图谱/详情读取 verified-only 公开 API
+```
+
+正式数据硬门:公开列表/详情只返回已人工验证、未被拒绝或合并替代、
+具备国家/产区/处理法与可追溯来源的档案。
+
+### C. 旧机制退出(已完成)
+
+```text
+盘点远端咖啡 cron(4 个启用,均 error)+ 旧 API(8000)
+  → 备份 jobs.json / 停用 cron(enabled=false)
+  → systemctl disable 旧 API → 隧道 frp local_port 8000→8002
+  → 独立目录部署远端 8002(systemd)+ 公网域名验证
+  → 恢复命令就绪:还原备份 + enable 旧服务
+```
+
+## 3. 模型可替换
+
+- 全局默认:`CODEX_TASKBOARD_DEFAULT_MODEL` / `..._REASONING_EFFORT`
+  (每次 Run 认领时快照,历史 Run 不受影响)。
+- 运行中热替换:ready 波界面模型/推理下拉即时生效;
+  API 只允许改 executor.model/reasoningEffort,执行器类型与沙箱保留。
+- 执行器沙箱固定:research/coffee-review = read-only,codex-task = workspace-write。
+
+## 4. 状态回退语义(执行波)
+
+| 场景 | 任务 | Wave |
+| --- | --- | --- |
+| 运行成功(review_task) | in_progress | waiting_review |
+| 人工批准 | in_review | completed |
+| 人工拒绝 | 回 todo | ready |
+| 失败/超时/契约不符 | 回 todo | ready + 退避 |
+| 无输入等非待审结果 | 回 todo | ready |
+| 重启中断 | 回 todo | ready(只补跑一次) |
+| 任务非 todo 时运行 | 不变 | TASK_NOT_CLAIMABLE(400) |
+
+## 5. 配置与启动汇总
+
+| 服务 | 路径 | 端口 | 启动 |
+| --- | --- | --- | --- |
+| Coffee Catalog(Mac) | /Users/tmw/study/coffee-catalog | 8002 | uvicorn api.main:app |
+| Coffee Catalog(远端) | /root/study/coffee-catalog | 8002 | systemd coffee_catalog_api |
+| Taskboard | 任意工作树 | 自由 | node server/index.mjs + COFFEE_CATALOG_BASE_URL |
+| 小程序 | /Users/tmw/study/coffee-brew-log | — | 微信开发者工具(本地 127.0.0.1:8002) |
+
+数据同步:Mac 与远端 catalog-data 变更后 rsync;域名切换经 frp 配置,
+详见 `docs/coffee-openclaw-exit-runbook.md`。
+
+## 6. 文档索引
+
+- Wave 设计/计划:`docs/superpowers/specs/2026-08-22-wave-taskboard-integration-design.md`
+- 执行闭环手册:`docs/wave-execution-loop.md`
+- 咖啡目录运行手册:`docs/coffee-catalog-local-runbook.md`
+- 素材入口:`docs/coffee-material-ingress.md`
+- API 切换:`docs/catalog-api-cutover.md`
+- OpenClaw 退出:`docs/coffee-openclaw-exit-runbook.md`
