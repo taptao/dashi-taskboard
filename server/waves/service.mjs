@@ -128,11 +128,13 @@ export class WaveService {
     if (input.cadence !== undefined) normalizeCadence(input.cadence);
     if (input.policy !== undefined) {
       if (modelOnly) {
-        // 模型-only 补丁不携带 executor.type,归一化默认会把它填成 local;
-        // 保留当前执行器类型,只替换模型/推理强度。
+        // 模型-only 补丁不携带 executor.type 与兄弟字段,归一化默认会把类型填成 local;
+        // 保留当前执行器类型、模型与推理强度,只替换补丁中出现的字段。
         input.policy = {
           executor: {
             type: current.policy.executor.type,
+            model: current.policy.executor.model ?? null,
+            reasoningEffort: current.policy.executor.reasoningEffort ?? null,
             ...input.policy.executor,
           },
         };

@@ -562,6 +562,18 @@ export class WaveStore {
           UPDATE tasks SET version = version + 1, updated_at = ? WHERE id = ?
         `).run(timestamp, task.id);
       }
+      if (
+        wave.kind === "execution"
+        && outcome.reviewStatus === "not_required"
+        && outcome.waveStatus === "ready"
+        && task.status === "in_progress"
+      ) {
+        // 执行波产出非待审结果(如无输入 no_change):任务未完成,回到 todo 允许重试。
+        this.database.prepare(`
+          UPDATE tasks SET status = 'todo', version = version + 1, updated_at = ?
+          WHERE id = ? AND status = 'in_progress'
+        `).run(timestamp, task.id);
+      }
       this.database.exec("COMMIT");
     } catch (error) {
       this.database.exec("ROLLBACK");
@@ -698,6 +710,16 @@ export class WaveStore {
           SET status = ?, sort_order = ?, version = version + 1, updated_at = ?
           WHERE id = ? AND version = ?
         `).run(outcome.taskStatus, minimum === null ? 1000 : minimum - 1000, timestamp, task.id, taskVersion);
+      } else if (
+        wave.kind === "execution"
+        && outcome.reviewStatus === "rejected"
+        && task.status === "in_progress"
+      ) {
+        // 执行波的人工拒绝:任务回到 todo,允许重新推进执行。
+        this.database.prepare(`
+          UPDATE tasks SET status = 'todo', version = version + 1, updated_at = ?
+          WHERE id = ? AND status = 'in_progress'
+        `).run(timestamp, task.id);
       }
       const insertIngress = this.database.prepare(`
         INSERT INTO wave_ingress_items (

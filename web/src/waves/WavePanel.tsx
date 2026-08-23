@@ -304,7 +304,13 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
             <select
               value={waveKind}
               aria-label={text("Wave 类型", "Wave kind")}
-              onChange={(event) => setWaveKind(event.target.value === "execution" ? "execution" : "research")}
+              onChange={(event) => {
+                const next = event.target.value === "execution" ? "execution" : "research";
+                setWaveKind(next);
+                if (next === "research" && executorType === "codex-task") {
+                  setExecutorType("local");
+                }
+              }}
             >
               <option value="research">{text("研究", "Research")}</option>
               <option value="execution">{text("执行", "Execution")}</option>
