@@ -1,0 +1,71 @@
+# OpenClaw 咖啡机制退出运行手册(coffee-openclaw-exit-runbook)
+
+更新:2026-08-23。本文档只盘点与规划;任何停用/切换需用户授权后执行。
+
+## 远端环境
+
+- 主机:192.168.31.150(端口 30022,user root,IdentityFile ~/.ssh/id_ed11111)
+- OpenClaw 工作区:`/root/.openclaw/workspace`
+- cron 持久化:`/root/.openclaw/cron/jobs.json`(gateway 读取,无独立 CLI)
+
+## 咖啡单元盘点(只读,2026-08-23)
+
+| 单元 | 类型 | 启用 | 调度 | 最近状态 | 输入/输出 | 新路径 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `9ba306aa` Coffee Waves 自适应触发器(Value Gate v2) | OpenClaw cron | ✅ | `20 15 * * 1` | error | 咖啡素材 → Wave 决策 | 被 Coffee Catalog + Taskboard Wave 审核取代 |
+| `09610abb` Coffee Waves 每日复盘(Daily Review) | OpenClaw cron | ✅ | `30 21 * * *` | error | 复盘 → 下一轮策略 | 被 Coffee Review Wave 取代 |
+| `876e77d9` Coffee Waves 每日内容脉冲(Daily Pulse) | OpenClaw cron | ✅ | `10 9 * * *` | error | 素材采集 → 候选 | 被 review-materials 素材入口取代 |
+| `coffee_knowledge_api.service` | systemd | ✅ running | — | running(端口 8000) | 旧咖啡 API | 被独立 Coffee Catalog(8002)取代 |
+| `coffee-catalog-service` supervisor ini | supervisor(未运行) | — | — | 未监听 8002 | — | 独立工作区 `/Users/tmw/study/coffee-catalog` 已运行 |
+| `board_server`(8765)/`weekly_board_server`(8775) | 常驻进程 | ✅ | — | running | 通用看板 | 保留(非咖啡单元) |
+| FreshRSS daily digest | OpenClaw cron | ✅ | `30 8 * * *` | error | 通用 RSS | 保留(RSS 属未来 Provider 范围) |
+
+停用范围:仅前四项(3 个咖啡 cron + coffee_knowledge_api.service)。
+无未映射咖啡单元阻塞。
+
+## 并行对照(有界观察窗,2026-08-23)
+
+- 旧路径:3 个咖啡 cron 最近一次运行均为 error,观察窗内无新输入、无新候选。
+- 新路径:本会话录入 legacy_material(ocr.txt)+ manual_link(左转咖啡渠道)2 条素材,
+  Wave 审核产生 5 条候选,人工 verify 通过 1 条(54268ecb 格拉纳庄园瑰夏),
+  正式 API 列表/详情可见(含来源左转咖啡),小程序正式档案页可读。
+- 结论:观察窗内旧路径空输入、新路径产生并发布 1 条正式档案;差异记录在案。
+
+## 停用命令(未执行,待授权)
+
+```bash
+# 1) 备份 cron 配置
+cp /root/.openclaw/cron/jobs.json /root/.openclaw/cron/jobs.json.coffee-exit-$(date +%F).bak
+
+# 2) 停用 3 个咖啡 cron(仅翻转 enabled,不删除)
+python3 - <<'PYEOF'
+import json
+path = "/root/.openclaw/cron/jobs.json"
+data = json.load(open(path))
+coffee_ids = {"9ba306aa-…", "09610abb-…", "876e77d9-…"}  # 用完整 id
+for job in data["jobs"]:
+    if job["id"] in coffee_ids:
+        job["enabled"] = False
+json.dump(data, open(path, "w"), ensure_ascii=False, indent=2)
+PYEOF
+
+# 3) 停用旧咖啡 API(systemd)
+systemctl disable --now coffee_knowledge_api.service
+```
+
+## 恢复命令(未执行)
+
+```bash
+# 1) 恢复 cron 配置
+cp /root/.openclaw/cron/jobs.json.coffee-exit-$(date +%F).bak /root/.openclaw/cron/jobs.json
+
+# 2) 恢复旧咖啡 API
+systemctl enable --now coffee_knowledge_api.service
+```
+
+恢复只启动被停用的咖啡单元,不触碰其他 OpenClaw 项目。
+
+## 后续
+
+- 正式切换需用户授权(见 Task 6):切换消费路径 → 停用 → 重启验证 → 失败即回滚。
+- 历史数据保留:源目录、jobs.json.bak、cron 备份一律不删除。
