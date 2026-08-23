@@ -20,7 +20,9 @@
 | `board_server`(8765)/`weekly_board_server`(8775) | 常驻进程 | ✅ | — | running | 通用看板 | 保留(非咖啡单元) |
 | FreshRSS daily digest | OpenClaw cron | ✅ | `30 8 * * *` | error | 通用 RSS | 保留(RSS 属未来 Provider 范围) |
 
-停用范围:仅前四项(3 个咖啡 cron + coffee_knowledge_api.service)。
+停用范围:启用中的咖啡 cron 共 4 个(以 jobs.json 实际 enabled 为准,按名称/消息含 coffee/咖啡 判定)+ coffee_knowledge_api.service。
+
+公共域名 api.compassway.fun(106.54.239.24)当前仍指向旧 API;正式切换需把 /v1/public/* 指向独立 Coffee Catalog(外部变更,须授权)。
 无未映射咖啡单元阻塞。
 
 ## 并行对照(有界观察窗,2026-08-23)
@@ -42,7 +44,7 @@ python3 - <<'PYEOF'
 import json
 path = "/root/.openclaw/cron/jobs.json"
 data = json.load(open(path))
-coffee_ids = {"9ba306aa-…", "09610abb-…", "876e77d9-…"}  # 用完整 id
+coffee_ids = {j["id"] for j in data["jobs"] if "coffee" in (j.get("name","")+j.get("payload",{}).get("message","")).lower() or "咖啡" in (j.get("name","")+j.get("payload",{}).get("message",""))}
 for job in data["jobs"]:
     if job["id"] in coffee_ids:
         job["enabled"] = False
