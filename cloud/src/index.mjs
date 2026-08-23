@@ -2689,6 +2689,7 @@ async function routeApi(request, env, actor, url) {
     return json(200, {
       mode: "cloud",
       manageTaskboardSkillPath: null,
+      capabilities: { localAiChat: false, wave: false },
       realtime: { transport: "poll", intervalMs: 2000 },
       localCapabilities: { available: false },
     });

@@ -78,7 +78,7 @@ test("health and the default local project are available", async () => {
   assert.equal(metadata.response.status, 200);
   assert.deepEqual(metadata.body, {
     manageTaskboardSkillPath: skillPath,
-    capabilities: { localAiChat: true },
+    capabilities: { localAiChat: true, wave: true },
   });
 
   const result = await request(baseUrl, "/api/projects");

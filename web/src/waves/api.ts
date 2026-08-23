@@ -1,0 +1,134 @@
+import { requestTaskboard } from "../api";
+import type { Task } from "../types";
+import type { Wave, WaveArtifact, WaveCreateInput, WaveRun } from "./types";
+
+export async function listTaskWaves(taskId: string, signal?: AbortSignal): Promise<Wave[]> {
+  const data = await requestTaskboard<{ waves: Wave[] }>(
+    `/api/tasks/${encodeURIComponent(taskId)}/waves`,
+    { signal },
+  );
+  return data.waves;
+}
+
+export async function createTaskWave(
+  taskId: string,
+  input: WaveCreateInput,
+): Promise<{ wave: Wave; task: Task }> {
+  return requestTaskboard<{ wave: Wave; task: Task }>(
+    `/api/tasks/${encodeURIComponent(taskId)}/waves`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function getWave(waveId: string, signal?: AbortSignal): Promise<Wave> {
+  const data = await requestTaskboard<{ wave: Wave }>(
+    `/api/waves/${encodeURIComponent(waveId)}`,
+    { signal },
+  );
+  return data.wave;
+}
+
+export async function runWave(
+  waveId: string,
+  version: number,
+): Promise<{ wave: Wave; run: WaveRun; task: Task }> {
+  return requestTaskboard<{ wave: Wave; run: WaveRun; task: Task }>(
+    `/api/waves/${encodeURIComponent(waveId)}/actions/run`,
+    {
+      method: "POST",
+      body: JSON.stringify({ version, trigger: "manual" }),
+    },
+  );
+}
+
+export async function pauseWave(
+  waveId: string,
+  version: number,
+): Promise<{ wave: Wave; task: Task }> {
+  return requestTaskboard<{ wave: Wave; task: Task }>(
+    `/api/waves/${encodeURIComponent(waveId)}/actions/pause`,
+    {
+      method: "POST",
+      body: JSON.stringify({ version }),
+    },
+  );
+}
+
+export async function resumeWave(
+  waveId: string,
+  version: number,
+): Promise<{ wave: Wave; task: Task }> {
+  return requestTaskboard<{ wave: Wave; task: Task }>(
+    `/api/waves/${encodeURIComponent(waveId)}/actions/resume`,
+    {
+      method: "POST",
+      body: JSON.stringify({ version }),
+    },
+  );
+}
+
+export async function approveWave(
+  waveId: string,
+  input: { runId: string; version: number; taskVersion?: number },
+): Promise<{ wave: Wave; run: WaveRun; task: Task }> {
+  return requestTaskboard<{ wave: Wave; run: WaveRun; task: Task }>(
+    `/api/waves/${encodeURIComponent(waveId)}/actions/approve`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        runId: input.runId,
+        version: input.version,
+        ...(input.taskVersion === undefined ? {} : { taskVersion: input.taskVersion }),
+      }),
+    },
+  );
+}
+
+export async function rejectWave(
+  waveId: string,
+  input: { runId: string; version: number; reason: string },
+): Promise<{ wave: Wave; run: WaveRun; task: Task }> {
+  return requestTaskboard<{ wave: Wave; run: WaveRun; task: Task }>(
+    `/api/waves/${encodeURIComponent(waveId)}/actions/reject`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
+export async function listWaveRuns(waveId: string, signal?: AbortSignal): Promise<WaveRun[]> {
+  const data = await requestTaskboard<{ runs: WaveRun[] }>(
+    `/api/waves/${encodeURIComponent(waveId)}/runs`,
+    { signal },
+  );
+  return data.runs;
+}
+
+export async function listWaveArtifacts(
+  waveId: string,
+  signal?: AbortSignal,
+): Promise<WaveArtifact[]> {
+  const data = await requestTaskboard<{ artifacts: WaveArtifact[] }>(
+    `/api/waves/${encodeURIComponent(waveId)}/artifacts`,
+    { signal },
+  );
+  return data.artifacts;
+}
+
+export async function ingestWaveInput(
+  waveId: string,
+  input: { title: string; body?: string | null; sourceUrl?: string | null; tags?: string[] },
+): Promise<{ inserted: number }> {
+  const data = await requestTaskboard<{ inserted: number }>(
+    `/api/waves/${encodeURIComponent(waveId)}/inputs`,
+    {
+      method: "POST",
+      body: JSON.stringify(input),
+    },
+  );
+  return data;
+}

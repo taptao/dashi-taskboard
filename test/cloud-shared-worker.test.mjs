@@ -609,6 +609,7 @@ test("cloud-only local capability routes return an explicit companion requiremen
   const meta = await cloud.request("/api/meta", { actorName: alice });
   assert.equal(meta.response.status, 200);
   assert.equal(meta.body.mode, "cloud");
+  assert.deepEqual(meta.body.capabilities, { localAiChat: false, wave: false });
   assert.deepEqual(meta.body.realtime, { transport: "poll", intervalMs: 2000 });
   assert.equal(meta.body.localCapabilities.available, false);
 

@@ -1,3 +1,5 @@
+import type { WaveSummary } from "./waves/types";
+
 export const TASK_STATUSES = [
   "backlog",
   "todo",
@@ -52,6 +54,7 @@ export interface TaskboardMetadata {
 
 export interface TaskboardCapabilities {
   localAiChat: boolean;
+  wave: boolean;
 }
 
 export type AiChatSandbox = "read-only" | "workspace-write" | "danger-full-access";
@@ -432,6 +435,7 @@ export interface Task {
   externalUrl: string | null;
   archivedAt: string | null;
   relations: TaskRelations;
+  activeWave?: WaveSummary | null;
   version: number;
   createdAt: string;
   updatedAt: string;

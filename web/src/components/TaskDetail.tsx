@@ -92,6 +92,7 @@ import {
   type RelationMutationResult,
 } from "./IssueRelations";
 import { TaskPropertyPicker } from "./TaskPropertyPicker";
+import { WavePanel } from "../waves/WavePanel";
 import { buildIssueUrl } from "../issueRoute";
 import { postEmbeddedHostMessage } from "../embeddedHost.mjs";
 import copyIdIcon from "../assets/figma-taskboard/copy-id.svg";
@@ -132,6 +133,9 @@ interface TaskDetailProps {
   onCopy: (text: string, announcement: string) => void;
   openingThread: boolean;
   onError: (message: TaskDetailError | null) => void;
+  waveAvailable: boolean;
+  waveDefaults: { model: string; reasoningEffort: string };
+  onRefreshTask: () => Promise<void>;
 }
 
 function messageFor(error: unknown): TaskDetailError {
@@ -236,6 +240,7 @@ const ACTIVITY_FIELD_LABELS: Record<string, readonly [string, string]> = {
   recurrence: ["重复", "recurrence"],
   archivedAt: ["归档状态", "archive status"],
   relation: ["关系", "relation"],
+  waveReview: ["Wave 审批", "Wave review"],
 };
 
 const RELATION_LABELS: Record<IssueRelationType, readonly [string, string]> = {
@@ -302,6 +307,20 @@ function activityValue(
     };
     const [chineseLabel, englishLabel] = RELATION_LABELS[relation.type];
     return `${text(chineseLabel, englishLabel)} ${relation.externalKey ?? relation.identifier} · ${relation.title}`;
+  }
+  if (field === "waveReview" && typeof value === "object" && value !== null) {
+    const review = value as {
+      runId: string;
+      decision: string;
+      approved: boolean;
+      response: string | null;
+      reason: string | null;
+    };
+    const note = review.reason ?? review.response;
+    return text(
+      `${review.approved ? "批准" : "拒绝"}了 Wave 决策 ${review.decision}（Run ${review.runId.slice(0, 8)}）${note ? `：${note}` : ""}`,
+      `${review.approved ? "approved" : "rejected"} Wave decision ${review.decision} (run ${review.runId.slice(0, 8)})${note ? `: ${note}` : ""}`,
+    );
   }
   if (Array.isArray(value)) return value.join(language === "zh" ? "、" : ", ");
   if (typeof value === "object") return JSON.stringify(value);
@@ -383,6 +402,9 @@ export function TaskDetail({
   onCopy,
   openingThread,
   onError,
+  waveAvailable,
+  waveDefaults,
+  onRefreshTask,
 }: TaskDetailProps) {
   const { language, locale, text } = useTaskboardI18n();
   const [currentTask, setCurrentTask] = useState(task);
@@ -1200,6 +1222,15 @@ export function TaskDetail({
               )}
             </article>
 
+            {waveAvailable && (
+              <WavePanel
+                task={currentTask}
+                waveDefaults={waveDefaults}
+                onRefreshTask={onRefreshTask}
+                onError={onError}
+              />
+            )}
+
             <IssueSubIssues
               task={currentTask}
               tasks={tasks}
@@ -1278,6 +1309,8 @@ export function TaskDetail({
                           {" "}
                           {change.field === "description" ? (
                             <>{text("更新了描述", "updated the description")}</>
+                          ) : change.field === "waveReview" ? (
+                            <>{text("完成了 Wave 审批：", "completed a Wave review:")}<span className="activity-change-value">{afterValue}</span></>
                           ) : change.field === "relation" && change.before === null ? (
                             <>{text("添加了 ", "added ")}<span className="activity-change-value">{afterValue}</span></>
                           ) : change.field === "relation" && change.after === null ? (

@@ -4,6 +4,7 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { DEFAULT_LABEL_NAMES, JIRA_PROJECT_ID } from "../shared/domain.mjs";
+import { WaveStore } from "./waves/store.mjs";
 
 const DEFAULT_PROJECT_LABELS_JSON = JSON.stringify(DEFAULT_LABEL_NAMES);
 
@@ -420,6 +421,9 @@ export class TaskboardDatabase {
     this.database = new DatabaseSync(filename);
     this.database.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
     this.#migrate();
+    this.waves = new WaveStore(this.database);
+    this.waves.install();
+    this.waves.recoverInterruptedRuns(new Date().toISOString());
     this.interruptAbandonedAiChatRuns();
   }
 
@@ -1780,12 +1784,17 @@ export class TaskboardDatabase {
     const commentsByTask = this.#commentsForTaskActivity(rows.map((row) => row.id));
     const activitiesByTask = this.#activitiesForTasks(rows.map((row) => row.id));
     const previewImagesByTask = this.#taskPreviewImages(rows.map((row) => row.id));
-    return rows.map((row) => attachTaskActivity(
-      this.#taskWithRelations(row),
-      commentsByTask.get(row.id) ?? [],
-      activitiesByTask.get(row.id) ?? [],
-      previewImagesByTask.get(row.id) ?? null,
-    ));
+    const activeWaves = this.waves.ownerSummaries(rows.map((row) => row.id));
+    return rows.map((row) => {
+      const task = attachTaskActivity(
+        this.#taskWithRelations(row),
+        commentsByTask.get(row.id) ?? [],
+        activitiesByTask.get(row.id) ?? [],
+        previewImagesByTask.get(row.id) ?? null,
+      );
+      const activeWave = activeWaves.get(row.id);
+      return activeWave ? { ...task, activeWave } : task;
+    });
   }
 
   getTask(id) {
@@ -1795,7 +1804,9 @@ export class TaskboardDatabase {
     const comments = this.#commentsForTaskActivity([task.id]).get(task.id) ?? [];
     const activities = this.#activitiesForTasks([task.id]).get(task.id) ?? [];
     const previewImage = this.#taskPreviewImages([task.id]).get(task.id) ?? null;
-    return attachTaskActivity(task, comments, activities, previewImage);
+    const populated = attachTaskActivity(task, comments, activities, previewImage);
+    const activeWave = this.waves.ownerSummaries([task.id]).get(task.id);
+    return activeWave ? { ...populated, activeWave } : populated;
   }
 
   createTask(input) {
