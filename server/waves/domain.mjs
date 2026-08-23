@@ -85,16 +85,19 @@ export function normalizeWavePolicy(value = {}) {
   }
   rejectUnknownKeys(executor, ["type", "model", "reasoningEffort", "sandbox"], "policy.executor");
   const executorType = executor.type ?? POLICY_DEFAULTS.executor.type;
-  if (!["local", "codex-research", "coffee-review"].includes(executorType)) {
-    throw new Error("policy.executor.type must be 'local', 'codex-research' or 'coffee-review'");
+  if (!["local", "codex-research", "coffee-review", "codex-task"].includes(executorType)) {
+    throw new Error(
+      "policy.executor.type must be 'local', 'codex-research', 'coffee-review' or 'codex-task'",
+    );
   }
   for (const key of ["model", "reasoningEffort"]) {
     if (executor[key] !== undefined && executor[key] !== null && typeof executor[key] !== "string") {
       throw new Error(`policy.executor.${key} must be a string or null`);
     }
   }
-  if (executor.sandbox !== undefined && executor.sandbox !== "read-only") {
-    throw new Error("policy.executor.sandbox must be 'read-only'");
+  const fixedSandbox = executorType === "codex-task" ? "workspace-write" : "read-only";
+  if (executor.sandbox !== undefined && executor.sandbox !== fixedSandbox) {
+    throw new Error(`policy.executor.sandbox must be '${fixedSandbox}'`);
   }
   rejectUnknownKeys(limits, ["maxInputs", "maxRunsPerDay", "timeoutSeconds"], "policy.limits");
 
@@ -105,7 +108,7 @@ export function normalizeWavePolicy(value = {}) {
       type: executorType,
       model: executor.model ?? null,
       reasoningEffort: executor.reasoningEffort ?? null,
-      sandbox: "read-only",
+      sandbox: fixedSandbox,
     },
     limits: {
       maxInputs: boundedInteger(limits.maxInputs ?? POLICY_DEFAULTS.limits.maxInputs, "policy.limits.maxInputs", 1, 100),

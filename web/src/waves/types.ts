@@ -118,14 +118,14 @@ export interface WaveArtifact {
 
 export interface WavePolicyInput {
   executor?: {
-    type: "local" | "codex-research";
+    type: "local" | "codex-research" | "codex-task";
     model?: string | null;
     reasoningEffort?: string | null;
   };
 }
 
 export interface WaveCreateInput {
-  kind: "research";
+  kind: "research" | "execution";
   objective: string;
   cadence: WaveCadence;
   policy: WavePolicyInput;

@@ -480,7 +480,17 @@ export class WaveStore {
         this.database.exec("COMMIT");
         return runFromRow(existing);
       }
-      if (wave.status !== "ready") throw waveError("WAVE_NOT_READY", `Wave '${waveId}' is ${wave.status}`);
+      if (wave.status !== "ready") throw waveError("WAVE_NOT_READY", `Wave '${wave.id}' is ${wave.status}`);
+      if (wave.kind === "execution") {
+        const task = this.database.prepare("SELECT * FROM tasks WHERE id = ?").get(wave.task_id);
+        if (!task) throw waveError("TASK_NOT_FOUND", `Task '${wave.task_id}' does not exist`);
+        if (task.status !== "todo") {
+          throw waveError(
+            "TASK_NOT_CLAIMABLE",
+            `Execution Wave requires a todo Task, but Task '${wave.task_id}' is ${task.status}`,
+          );
+        }
+      }
       runId = randomUUID();
       this.database.prepare(`
         INSERT INTO wave_runs (
@@ -492,6 +502,12 @@ export class WaveStore {
       this.database.prepare(`
         UPDATE task_waves SET status = 'running', version = version + 1, updated_at = ? WHERE id = ?
       `).run(timestamp, waveId);
+      if (wave.kind === "execution") {
+        this.database.prepare(`
+          UPDATE tasks SET status = 'in_progress', version = version + 1, updated_at = ?
+          WHERE id = ? AND status = 'todo'
+        `).run(timestamp, wave.task_id);
+      }
       this.database.exec("COMMIT");
     } catch (error) {
       this.database.exec("ROLLBACK");
@@ -572,6 +588,13 @@ export class WaveStore {
           version = version + 1, updated_at = ?
         WHERE id = ?
       `).run(nextRunAt ?? null, timestamp, run.wave_id);
+      const wave = this.database.prepare("SELECT * FROM task_waves WHERE id = ?").get(run.wave_id);
+      if (wave?.kind === "execution") {
+        this.database.prepare(`
+          UPDATE tasks SET status = 'todo', version = version + 1, updated_at = ?
+          WHERE id = ? AND status = 'in_progress'
+        `).run(timestamp, wave.task_id);
+      }
       this.database.exec("COMMIT");
     } catch (cause) {
       this.database.exec("ROLLBACK");
@@ -735,6 +758,9 @@ export class WaveStore {
   recoverInterruptedRuns(nowIso) {
     this.database.exec("BEGIN IMMEDIATE");
     try {
+      const runningWaves = this.database.prepare(`
+        SELECT wave_id FROM wave_runs WHERE status = 'running'
+      `).all().map((row) => row.wave_id);
       const result = this.database.prepare(`
         UPDATE wave_runs
         SET status = 'interrupted', error = COALESCE(error, 'Taskboard service restarted'),
@@ -751,6 +777,18 @@ export class WaveStore {
               WHERE wave_runs.wave_id = task_waves.id AND wave_runs.status = 'running'
             )
         `).run(nowIso);
+        if (runningWaves.length > 0) {
+          const placeholders = runningWaves.map(() => "?").join(", ");
+          this.database.prepare(`
+            UPDATE tasks
+            SET status = 'todo', version = version + 1, updated_at = ?
+            WHERE status = 'in_progress'
+              AND id IN (
+                SELECT task_id FROM task_waves
+                WHERE kind = 'execution' AND id IN (${placeholders})
+              )
+          `).run(nowIso, ...runningWaves);
+        }
       }
       this.database.exec("COMMIT");
       return Number(result.changes);

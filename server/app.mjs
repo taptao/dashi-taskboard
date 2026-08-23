@@ -34,6 +34,7 @@ import { ProjectSummaryService } from "./project-summary.mjs";
 import { WaveScheduler } from "./waves/scheduler.mjs";
 import { WaveService } from "./waves/service.mjs";
 import { CodexResearchExecutor } from "./waves/executors/codex-research.mjs";
+import { CodexTaskExecutor } from "./waves/executors/codex-task.mjs";
 import { CoffeeReviewExecutor } from "./waves/executors/coffee-review.mjs";
 import { CoffeeReviewService } from "./waves/coffee-review-service.mjs";
 import { CoffeeCatalogAdapter } from "./waves/extensions/coffee-catalog.mjs";
@@ -1708,7 +1709,17 @@ export function createTaskboardServer(options = {}) {
     registerWaveExtension(coffeeCatalog);
   }
   const now = options.now ?? (() => new Date());
-  const executors = { local: executeLocal, "codex-research": codexResearch };
+  const codexTask = new CodexTaskExecutor({
+    executable: resolved.codexExecutable,
+    env: codexProcessEnvironment,
+    skillPath: resolved.skillPath,
+    listComments: async (taskId) => database.listComments(taskId),
+  });
+  const executors = {
+    local: executeLocal,
+    "codex-research": codexResearch,
+    "codex-task": codexTask,
+  };
   if (coffeeCatalog) {
     executors["coffee-review"] = new CoffeeReviewExecutor({
       adapter: coffeeCatalog,
@@ -1724,6 +1735,12 @@ export function createTaskboardServer(options = {}) {
     emit: (type, payload) => events.emit(type, payload),
     now,
     leaseOwner: `taskboard:${process.pid}`,
+    modelDefaults: {
+      model: options.defaultModel ?? process.env.CODEX_TASKBOARD_DEFAULT_MODEL ?? null,
+      reasoningEffort: options.defaultReasoningEffort
+        ?? process.env.CODEX_TASKBOARD_DEFAULT_REASONING_EFFORT
+        ?? null,
+    },
   });
   if (coffeeCatalog) {
     coffeeReviewService = new CoffeeReviewService({
