@@ -40,7 +40,7 @@ function hasExactKeys(value, expected) {
   return Object.keys(value).sort().join("\0") === expected.join("\0");
 }
 
-function parseResearchResult(message) {
+export function parseResearchResult(message) {
   let value;
   try {
     value = JSON.parse(message.trim());
@@ -101,7 +101,7 @@ function compactTask(task) {
   };
 }
 
-function buildResearchPrompt(input, skillPath) {
+export function buildResearchPrompt(input, skillPath) {
   const payload = {
     objective: input.wave.objective,
     task: compactTask(input.task),

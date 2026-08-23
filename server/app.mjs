@@ -1,5 +1,6 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { chmod, mkdir, open, readFile, readdir, rename, stat, unlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { isIP } from "node:net";
@@ -38,6 +39,7 @@ import { CodexTaskExecutor } from "./waves/executors/codex-task.mjs";
 import { CoffeeReviewExecutor } from "./waves/executors/coffee-review.mjs";
 import { CoffeeReviewService } from "./waves/coffee-review-service.mjs";
 import { CoffeeCatalogAdapter } from "./waves/extensions/coffee-catalog.mjs";
+import { DeepSeekExecutor } from "./waves/executors/deepseek.mjs";
 import { registerWaveExtension } from "./waves/extensions/registry.mjs";
 import { executeLocal } from "./waves/executors/local.mjs";
 
@@ -83,6 +85,27 @@ const CONTENT_TYPES = new Map([
   [".woff", "font/woff"],
   [".woff2", "font/woff2"],
 ]);
+
+function zcodeDeepSeekApiKey() {
+  try {
+    const config = JSON.parse(readFileSync(
+      path.join(os.homedir(), ".zcode", "v2", "config.json"),
+      "utf8",
+    ));
+    for (const provider of Object.values(config.provider ?? {})) {
+      if (
+        typeof provider?.options?.apiKey === "string"
+        && provider.options.apiKey
+        && String(provider.options.baseURL ?? "").includes("deepseek")
+      ) {
+        return provider.options.apiKey;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 function sendJson(response, status, value, headers = {}) {
   const body = JSON.stringify(value);
@@ -1725,6 +1748,15 @@ export function createTaskboardServer(options = {}) {
       adapter: coffeeCatalog,
       executable: resolved.codexExecutable,
       env: codexProcessEnvironment,
+      skillPath: resolved.skillPath,
+    });
+  }
+  const deepseekApiKey = process.env.DEEPSEEK_API_KEY ?? zcodeDeepSeekApiKey();
+  if (deepseekApiKey) {
+    executors.deepseek = new DeepSeekExecutor({
+      baseUrl: process.env.DEEPSEEK_BASE_URL ?? "https://api.deepseek.com",
+      apiKey: deepseekApiKey,
+      model: process.env.DEEPSEEK_MODEL ?? "deepseek-v4-flash",
       skillPath: resolved.skillPath,
     });
   }

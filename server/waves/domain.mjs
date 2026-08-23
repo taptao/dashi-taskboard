@@ -85,9 +85,9 @@ export function normalizeWavePolicy(value = {}) {
   }
   rejectUnknownKeys(executor, ["type", "model", "reasoningEffort", "sandbox"], "policy.executor");
   const executorType = executor.type ?? POLICY_DEFAULTS.executor.type;
-  if (!["local", "codex-research", "coffee-review", "codex-task"].includes(executorType)) {
+  if (!["local", "codex-research", "coffee-review", "codex-task", "deepseek"].includes(executorType)) {
     throw new Error(
-      "policy.executor.type must be 'local', 'codex-research', 'coffee-review' or 'codex-task'",
+      "policy.executor.type must be 'local', 'codex-research', 'coffee-review', 'codex-task' or 'deepseek'",
     );
   }
   for (const key of ["model", "reasoningEffort"]) {
