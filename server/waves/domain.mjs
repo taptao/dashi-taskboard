@@ -1,4 +1,8 @@
-export const WAVE_KINDS = ["research", "execution", "monitor"];
+export const WAVE_KINDS = ["research", "execution", "monitor", "coffee-review"];
+export const WAVE_ARTIFACT_KINDS = [
+  "source", "evidence", "digest", "proposal", "deliverable", "policy_change",
+  "coffee-review-candidate", "coffee-decision",
+];
 export const WAVE_STATUSES = [
   "draft", "ready", "running", "waiting_review",
   "blocked", "paused", "completed", "canceled",
@@ -81,8 +85,8 @@ export function normalizeWavePolicy(value = {}) {
   }
   rejectUnknownKeys(executor, ["type", "model", "reasoningEffort", "sandbox"], "policy.executor");
   const executorType = executor.type ?? POLICY_DEFAULTS.executor.type;
-  if (!["local", "codex-research"].includes(executorType)) {
-    throw new Error("policy.executor.type must be 'local' or 'codex-research'");
+  if (!["local", "codex-research", "coffee-review"].includes(executorType)) {
+    throw new Error("policy.executor.type must be 'local', 'codex-research' or 'coffee-review'");
   }
   for (const key of ["model", "reasoningEffort"]) {
     if (executor[key] !== undefined && executor[key] !== null && typeof executor[key] !== "string") {

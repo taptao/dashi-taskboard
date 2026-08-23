@@ -13,9 +13,13 @@ import {
   rejectWave,
   resumeWave,
   runWave,
+  submitCoffeeDecision as submitCoffeeDecisionRequest,
 } from "./api";
+import { CoffeeReviewArtifact } from "./CoffeeReviewArtifact";
 import { waveStatusLabel } from "./WaveSummary";
 import type {
+  CoffeeDecisionInput,
+  CoffeeReviewCandidateContent,
   Wave,
   WaveArtifact,
   WaveCadence,
@@ -38,6 +42,7 @@ const KIND_LABELS: Record<Wave["kind"], readonly [string, string]> = {
   research: ["研究", "research"],
   execution: ["执行", "execution"],
   monitor: ["监控", "monitor"],
+  "coffee-review": ["咖啡审核", "coffee review"],
 };
 
 const DECISION_LABELS: Record<WaveDecision, readonly [string, string]> = {
@@ -72,6 +77,8 @@ const ARTIFACT_KIND_LABELS: Record<WaveArtifact["kind"], readonly [string, strin
   proposal: ["候选", "proposal"],
   deliverable: ["交付物", "deliverable"],
   policy_change: ["策略调整", "policy change"],
+  "coffee-review-candidate": ["咖啡审核候选", "coffee review candidate"],
+  "coffee-decision": ["咖啡决定", "coffee decision"],
 };
 
 function label(
@@ -230,6 +237,15 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
     setRuns((current) => [result.run, ...current.filter((run) => run.id !== result.run.id)]);
   }
 
+  async function submitCoffeeDecision(input: CoffeeDecisionInput) {
+    if (!wave) return;
+    await perform("coffee-decision", async () => {
+      const result = await submitCoffeeDecisionRequest(wave.id, input);
+      if (result.wave) setWave(result.wave);
+      await onRefreshTask();
+    });
+  }
+
   function submitReject(event: { preventDefault: () => void }) {
     event.preventDefault();
     const trimmed = rejectReason.trim();
@@ -376,7 +392,7 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
                 {busy === "resume" ? text("恢复中…", "Resuming…") : text("恢复", "Resume")}
               </button>
             )}
-            {wave.status === "waiting_review" && pendingRun && (
+            {wave.status === "waiting_review" && pendingRun && wave.kind !== "coffee-review" && (
               <>
                 <button
                   className="button primary"
@@ -440,6 +456,47 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
                 </button>
               </div>
             </form>
+          )}
+
+          {wave.kind === "coffee-review" && (
+            <div className="coffee-candidate-list">
+              {artifacts
+                .filter((artifact) => artifact.kind === "coffee-review-candidate")
+                .map((artifact) => {
+                  const content = artifact.content as unknown as CoffeeReviewCandidateContent;
+                  const decision = artifacts.find(
+                    (candidate) => (
+                      candidate.kind === "coffee-decision"
+                      && candidate.content?.entityId === content.entityId
+                    ),
+                  ) ?? null;
+                  const mergeTargets = artifacts
+                    .filter((candidate) => (
+                      candidate.kind === "coffee-review-candidate"
+                      && candidate.id !== artifact.id
+                    ))
+                    .map((candidate) => ({
+                      entityId: String(candidate.content?.entityId ?? ""),
+                      standardName: String(candidate.content?.standardName ?? ""),
+                      version: Number(candidate.content?.version ?? 0),
+                    }))
+                    .filter((candidate) => candidate.entityId);
+                  return (
+                    <CoffeeReviewArtifact
+                      key={artifact.id}
+                      wave={wave}
+                      task={task}
+                      runId={artifact.runId}
+                      artifactId={artifact.id}
+                      content={content}
+                      decision={decision}
+                      mergeTargets={mergeTargets}
+                      onDecision={submitCoffeeDecision}
+                      onError={onError}
+                    />
+                  );
+                })}
+            </div>
           )}
 
           <ol className="wave-run-list">

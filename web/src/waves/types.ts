@@ -1,4 +1,4 @@
-export type WaveKind = "research" | "execution" | "monitor";
+export type WaveKind = "research" | "execution" | "monitor" | "coffee-review";
 
 export type WaveStatus =
   | "draft"
@@ -34,7 +34,9 @@ export type WaveArtifactKind =
   | "digest"
   | "proposal"
   | "deliverable"
-  | "policy_change";
+  | "policy_change"
+  | "coffee-review-candidate"
+  | "coffee-decision";
 
 export type WaveCadence =
   | { type: "manual" }
@@ -44,7 +46,7 @@ export interface WavePolicy {
   version: 1;
   provider: { type: "manual" };
   executor: {
-    type: "local" | "codex-research";
+    type: "local" | "codex-research" | "coffee-review";
     model: string | null;
     reasoningEffort: string | null;
     sandbox: "read-only";
@@ -127,4 +129,53 @@ export interface WaveCreateInput {
   objective: string;
   cadence: WaveCadence;
   policy: WavePolicyInput;
+}
+
+export type CoffeeReviewAction =
+  | "verify"
+  | "update_and_verify"
+  | "merge"
+  | "enrich"
+  | "reject";
+
+export interface CoffeeReviewCandidateContent {
+  entityId: string;
+  version: number;
+  category: "clean" | "duplicate_suspect" | "anomaly";
+  completeness: string;
+  standardName: string;
+  transparencyScore: number;
+  recommendation: string;
+  fields: Record<string, unknown>;
+  missingFields: string[];
+  conflicts: string[];
+  duplicateCandidates: string[];
+  evidenceRefs: string[];
+  rationale: string;
+  uncertainties: string[];
+}
+
+export interface CoffeeDecisionContent {
+  record: "coffee-decision";
+  decisionId: string;
+  entityId: string;
+  action: CoffeeReviewAction;
+  expectedVersion: number;
+  status: "pending_remote" | "applied" | "version_conflict";
+  remoteVersion?: number;
+  verified?: boolean;
+  targetEntityId?: string;
+  error?: string;
+}
+
+export interface CoffeeDecisionInput {
+  runId: string;
+  artifactId: string;
+  action: CoffeeReviewAction;
+  expectedVersion: number;
+  taskVersion?: number;
+  targetEntityId?: string;
+  targetExpectedVersion?: number;
+  patch?: Record<string, unknown>;
+  reviewNote?: string;
 }

@@ -34,6 +34,10 @@ import { ProjectSummaryService } from "./project-summary.mjs";
 import { WaveScheduler } from "./waves/scheduler.mjs";
 import { WaveService } from "./waves/service.mjs";
 import { CodexResearchExecutor } from "./waves/executors/codex-research.mjs";
+import { CoffeeReviewExecutor } from "./waves/executors/coffee-review.mjs";
+import { CoffeeReviewService } from "./waves/coffee-review-service.mjs";
+import { CoffeeCatalogAdapter } from "./waves/extensions/coffee-catalog.mjs";
+import { registerWaveExtension } from "./waves/extensions/registry.mjs";
 import { executeLocal } from "./waves/executors/local.mjs";
 
 const PROJECT_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -417,6 +421,43 @@ function parseWaveInput(body) {
     tags: body.tags,
     metadata: body.metadata,
   };
+}
+
+function parseNonNegativeVersion(value, name) {
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new ApiError(400, "INVALID_FIELD", `'${name}' must be a non-negative integer`);
+  }
+  return value;
+}
+
+function parseCoffeeDecision(body) {
+  assertPlainObject(body);
+  assertAllowedKeys(body, new Set([
+    "runId", "artifactId", "action", "expectedVersion", "targetEntityId",
+    "targetExpectedVersion", "patch", "reviewNote", "taskVersion",
+  ]));
+  return {
+    runId: stringField(body.runId, "runId", { required: true, maxLength: 256 }),
+    artifactId: stringField(body.artifactId, "artifactId", { required: true, maxLength: 256 }),
+    action: stringField(body.action, "action", { required: true, maxLength: 32 }),
+    expectedVersion: parseNonNegativeVersion(body.expectedVersion, "expectedVersion"),
+    targetEntityId: stringField(body.targetEntityId, "targetEntityId", { nullable: true, maxLength: 64 }),
+    targetExpectedVersion: body.targetExpectedVersion === undefined
+      ? undefined
+      : parseNonNegativeVersion(body.targetExpectedVersion, "targetExpectedVersion"),
+    patch: body.patch,
+    reviewNote: stringField(body.reviewNote, "reviewNote", { nullable: true, maxLength: 100_000 }),
+    taskVersion: body.taskVersion === undefined ? undefined : parseVersion(body.taskVersion),
+  };
+}
+
+function asCoffeeReviewApiError(error, fallback) {
+  if (error instanceof ApiError) return error;
+  const status = typeof error?.status === "number" ? error.status : null;
+  if (status !== null && status >= 400 && status < 600) {
+    return new ApiError(status, error.code ?? "COFFEE_REVIEW_ERROR", error.message);
+  }
+  return fallback(error);
 }
 
 function asWaveApiError(error) {
@@ -1655,15 +1696,43 @@ export function createTaskboardServer(options = {}) {
     env: codexProcessEnvironment,
     skillPath: resolved.skillPath,
   });
+  const coffeeCatalogBaseUrl = (
+    options.coffeeCatalogBaseUrl
+    ?? codexProcessEnvironment.COFFEE_CATALOG_BASE_URL
+    ?? null
+  );
+  let coffeeCatalog = null;
+  let coffeeReviewService = null;
+  if (coffeeCatalogBaseUrl) {
+    coffeeCatalog = new CoffeeCatalogAdapter({ baseUrl: coffeeCatalogBaseUrl });
+    registerWaveExtension(coffeeCatalog);
+  }
   const now = options.now ?? (() => new Date());
+  const executors = { local: executeLocal, "codex-research": codexResearch };
+  if (coffeeCatalog) {
+    executors["coffee-review"] = new CoffeeReviewExecutor({
+      adapter: coffeeCatalog,
+      executable: resolved.codexExecutable,
+      env: codexProcessEnvironment,
+      skillPath: resolved.skillPath,
+    });
+  }
   const waves = new WaveService({
     database,
     store: database.waves,
-    executors: { local: executeLocal, "codex-research": codexResearch },
+    executors,
     emit: (type, payload) => events.emit(type, payload),
     now,
     leaseOwner: `taskboard:${process.pid}`,
   });
+  if (coffeeCatalog) {
+    coffeeReviewService = new CoffeeReviewService({
+      store: database.waves,
+      adapter: coffeeCatalog,
+      emit: (type, payload) => events.emit(type, payload),
+      now,
+    });
+  }
   const scheduler = new WaveScheduler({ service: waves, now });
   let clientStorageWrite = Promise.resolve();
 
@@ -2472,7 +2541,7 @@ export function createTaskboardServer(options = {}) {
         }
       }
 
-      const waveRoute = pathname.match(/^\/api\/waves\/([^/]+)(?:\/(runs|artifacts|inputs)|\/actions\/(run|pause|resume|approve|reject))?$/);
+      const waveRoute = pathname.match(/^\/api\/waves\/([^/]+)(?:\/(runs|artifacts|inputs)|\/actions\/(run|pause|resume|approve|reject|coffee-decision))?$/);
       if (waveRoute) {
         try {
           assertNoQuery(url.searchParams, "Wave routes");
@@ -2514,9 +2583,24 @@ export function createTaskboardServer(options = {}) {
           if (action === "resume") return sendJson(response, 200, waves.resume(waveId, parseWaveVersionAction(await readJson(request))));
           if (action === "approve") return sendJson(response, 200, waves.approve(waveId, parseWaveApprove(await readJson(request))));
           if (action === "reject") return sendJson(response, 200, waves.reject(waveId, parseWaveReject(await readJson(request))));
+          if (action === "coffee-decision") {
+            if (!coffeeReviewService) {
+              throw new ApiError(404, "COFFEE_EXTENSION_UNAVAILABLE", "Coffee Catalog extension is not configured");
+            }
+            const input = parseCoffeeDecision(await readJson(request));
+            const result = await coffeeReviewService.submitDecision({
+              waveId,
+              ...input,
+              actor: actorFromRequest(request),
+            });
+            return sendJson(response, 200, {
+              ...result,
+              wave: result.wave ?? waves.getWave(waveId),
+            });
+          }
           throw new ApiError(404, "NOT_FOUND", "API route not found");
         } catch (error) {
-          throw asWaveApiError(error);
+          throw asCoffeeReviewApiError(error, asWaveApiError);
         }
       }
 
@@ -3269,6 +3353,7 @@ export function createTaskboardServer(options = {}) {
     aiChat,
     scheduler,
     waves,
+    coffeeReviewService,
     server,
     options: resolved,
     async listen({ host = "127.0.0.1", port = resolvePort(), fd = null } = {}) {
@@ -3294,6 +3379,11 @@ export function createTaskboardServer(options = {}) {
       });
       listening = true;
       scheduler.start();
+      if (coffeeReviewService) {
+        void coffeeReviewService.resumePendingDecisions().catch((error) => {
+          console.error("Coffee decision recovery failed:", error);
+        });
+      }
       return server.address();
     },
     async close() {
