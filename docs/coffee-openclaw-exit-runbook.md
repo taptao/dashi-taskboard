@@ -71,3 +71,16 @@ systemctl enable --now coffee_knowledge_api.service
 
 - 正式切换需用户授权(见 Task 6):切换消费路径 → 停用 → 重启验证 → 失败即回滚。
 - 历史数据保留:源目录、jobs.json.bak、cron 备份一律不删除。
+
+## 执行记录(2026-08-23,用户授权后)
+
+- 小程序 base URL 切换为 `http://127.0.0.1:8002`(本地启动;生产域名切换留待后续授权)。
+- 远端备份:`/root/.openclaw/cron/jobs.json.coffee-exit-2026-08-23.bak`(31223 字节)。
+- 停用 4 个启用中的咖啡 cron(enabled=false,共 14 个咖啡相关 job,其余 10 个本就停用)。
+- `systemctl disable --now coffee_knowledge_api.service` → inactive,端口 8000 不再监听。
+- 非咖啡单元(board/weekly/FreshRSS)未受影响。
+- 停用后验证:Taskboard 重启健康;新 manual_link 素材入库(materialId e12c2eb6);
+  新 Wave 5 条候选;verify 决定 applied(实体 59e11124);幂等重放无重复行
+  (该实体 2 行决定分别为旧冲突测试与本次验收,decisionId 不同);
+  正式 API 列表/详情可见(v1,含来源)。
+- 历史数据保留:jobs.json 备份、OpenClaw 源目录、catalog-data 均未删除。
