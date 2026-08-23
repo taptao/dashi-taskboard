@@ -600,7 +600,9 @@ Wave V1 不进入 Cloudflare Worker 和 D1。云端项目不展示 Wave，避免
 
 - 接入现有 Codex 自动认领能力作为 `codex-task` Executor。
 - `backlog → 用户批准 → todo → in_progress → in_review` 全链路可见。
-- 任务依赖、会话绑定、branch/worktree 和版本规则保持不变。
+- 任务依赖、branch/worktree 和版本规则保持不变。`codex-task` 使用任务已有的
+  worktree/线程 workspace/项目 workspace 定位执行目录，但作为服务端独立
+  ephemeral Run，不创建或恢复可见的 Codex 任务会话。
 
 ### 阶段三：通用接入
 

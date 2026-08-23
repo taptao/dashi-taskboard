@@ -49,12 +49,14 @@ function cadenceNextRunAt(wave, nowIso) {
   return new Date(new Date(nowIso).getTime() + wave.cadence.intervalMinutes * 60_000).toISOString();
 }
 
-function resolvedRunConfig(policy) {
+function resolvedRunConfig(policy, defaults = {}) {
   const normalized = normalizeWavePolicy(policy);
+  const model = normalized.executor.model ?? defaults.model ?? null;
+  const reasoningEffort = normalized.executor.reasoningEffort ?? defaults.reasoningEffort ?? null;
   return {
     ...normalized,
     provider: { ...normalized.provider },
-    executor: { ...normalized.executor },
+    executor: { ...normalized.executor, model, reasoningEffort },
     limits: { ...normalized.limits },
   };
 }
@@ -65,13 +67,17 @@ function boundedPublicError(error) {
 }
 
 export class WaveService {
-  constructor({ database, store, executors, emit = () => {}, now = () => new Date(), leaseOwner = "taskboard" }) {
+  constructor({
+    database, store, executors, emit = () => {}, now = () => new Date(),
+    leaseOwner = "taskboard", modelDefaults = {},
+  }) {
     this.database = database;
     this.store = store;
     this.executors = executors;
     this.emit = emit;
     this.now = now;
     this.leaseOwner = leaseOwner;
+    this.modelDefaults = modelDefaults;
     this.completions = new Map();
     this.activeExecutors = new Map();
     this.closed = false;
@@ -109,11 +115,32 @@ export class WaveService {
   updateWave(waveId, input) {
     const current = this.store.getWave(waveId);
     if (!current) throw waveError("WAVE_NOT_FOUND", `Wave '${waveId}' does not exist`);
-    if (!["draft", "paused"].includes(current.status)) {
+    const modelOnly = input.objective === undefined
+      && input.cadence === undefined
+      && input.policy !== undefined
+      && Object.keys(input.policy).every((key) => key === "executor")
+      && Object.keys(input.policy.executor ?? {}).every(
+        (key) => key === "model" || key === "reasoningEffort",
+      );
+    if (!["draft", "paused"].includes(current.status) && !(current.status === "ready" && modelOnly)) {
       throw waveError("WAVE_NOT_EDITABLE", `Wave '${waveId}' is ${current.status}`);
     }
     if (input.cadence !== undefined) normalizeCadence(input.cadence);
-    if (input.policy !== undefined) normalizeWavePolicy(input.policy);
+    if (input.policy !== undefined) {
+      if (modelOnly) {
+        // 模型-only 补丁不携带 executor.type 与兄弟字段,归一化默认会把类型填成 local;
+        // 保留当前执行器类型、模型与推理强度,只替换补丁中出现的字段。
+        input.policy = {
+          executor: {
+            type: current.policy.executor.type,
+            model: current.policy.executor.model ?? null,
+            reasoningEffort: current.policy.executor.reasoningEffort ?? null,
+            ...input.policy.executor,
+          },
+        };
+      }
+      normalizeWavePolicy(input.policy);
+    }
     const wave = this.store.updateWave({ waveId, ...input });
     this.#emit("wave.updated", wave);
     return { wave, task: this.#taskForWave(wave) };
@@ -176,7 +203,7 @@ export class WaveService {
   run(waveId, { trigger = "manual" } = {}) {
     if (this.closed) throw waveError("WAVE_SERVICE_CLOSED", "Wave service is closing");
     const wave = this.getWave(waveId);
-    const resolvedConfig = resolvedRunConfig(wave.policy);
+    const resolvedConfig = resolvedRunConfig(wave.policy, this.modelDefaults);
     const nowIso = isoNow(this.now);
     if (resolvedConfig.executor.type !== "local"
       && this.store.countRunsSince(wave.id, startOfDay(nowIso)) >= resolvedConfig.limits.maxRunsPerDay) {

@@ -29,6 +29,19 @@ export async function createTaskWave(
   );
 }
 
+export async function updateWave(
+  waveId: string,
+  input: { version: number; policy: { executor?: { model?: string | null; reasoningEffort?: string | null } } },
+): Promise<{ wave: Wave; task: Task }> {
+  return requestTaskboard<{ wave: Wave; task: Task }>(
+    `/api/waves/${encodeURIComponent(waveId)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(input),
+    },
+  );
+}
+
 export async function getWave(waveId: string, signal?: AbortSignal): Promise<Wave> {
   const data = await requestTaskboard<{ wave: Wave }>(
     `/api/waves/${encodeURIComponent(waveId)}`,

@@ -6,6 +6,7 @@ import {
   approveWave,
   createTaskWave,
   getWave,
+  updateWave,
   listTaskWaves,
   listWaveArtifacts,
   listWaveRuns,
@@ -16,6 +17,7 @@ import {
   submitCoffeeDecision as submitCoffeeDecisionRequest,
 } from "./api";
 import { CoffeeReviewArtifact } from "./CoffeeReviewArtifact";
+import { AUTOMATION_MODELS } from "../../../shared/taskboard-automation-options.mjs";
 import { waveStatusLabel } from "./WaveSummary";
 import type {
   CoffeeDecisionInput,
@@ -104,6 +106,9 @@ function executorLabel(wave: Wave, language: TaskboardLanguage): string {
     return language === "zh" ? "本地执行" : "local executor";
   }
   const model = wave.policy.executor.model ?? "default";
+  if (wave.policy.executor.type === "codex-task") {
+    return language === "zh" ? `Codex 执行 · ${model}` : `Codex task · ${model}`;
+  }
   return language === "zh" ? `Codex 研究 · ${model}` : `Codex research · ${model}`;
 }
 
@@ -139,19 +144,25 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
   const [artifacts, setArtifacts] = useState<WaveArtifact[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [objective, setObjective] = useState("");
-  const [executorType, setExecutorType] = useState<"local" | "codex-research">("local");
+  const [waveKind, setWaveKind] = useState<"research" | "execution">("research");
+  const [executorType, setExecutorType] = useState<"local" | "codex-research" | "codex-task">("local");
   const [cadenceChoice, setCadenceChoice] = useState<"manual" | (typeof CADENCE_OPTIONS)[number]>("manual");
   const [rejecting, setRejecting] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
+  const [creatingNext, setCreatingNext] = useState(false);
 
   const activeWaveVersion = task.activeWave?.version;
   const currentWaveId = task.activeWave?.id ?? wavesList?.[0]?.id ?? null;
   const pendingRun = runs.find((run) => run.reviewStatus === "pending") ?? null;
-  const showCreateForm = wave === null && !task.activeWave
-    && wavesList !== null && wavesList.length === 0;
+  const showCreateForm = !task.activeWave && wavesList !== null
+    && (wavesList.length === 0 || creatingNext);
+  const canCreateNext = !task.activeWave && wave !== null
+    && (wave.status === "completed" || wave.status === "canceled")
+    && !creatingNext;
 
   useEffect(() => {
     const controller = new AbortController();
+    setCreatingNext(false);
     setWavesList(null);
     listTaskWaves(task.id, controller.signal).then(
       (nextWaves) => setWavesList(nextWaves),
@@ -210,23 +221,25 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
       const cadence = cadenceChoice === "manual"
         ? { type: "manual" as const }
         : { type: "interval" as const, intervalMinutes: cadenceChoice };
+      const codexType = executorType === "codex-task" ? "codex-task" : "codex-research";
       const policy = executorType === "local"
         ? { executor: { type: "local" as const } }
         : {
           executor: {
-            type: "codex-research" as const,
+            type: codexType as "codex-research" | "codex-task",
             model: waveDefaults.model,
             reasoningEffort: waveDefaults.reasoningEffort,
           },
         };
       const result = await createTaskWave(task.id, {
-        kind: "research",
+        kind: waveKind,
         objective: trimmed,
         cadence,
         policy,
       });
       setWave(result.wave);
       setWavesList((current) => current === null ? [result.wave] : [result.wave, ...current]);
+      setCreatingNext(false);
       setObjective("");
       await onRefreshTask();
     });
@@ -242,6 +255,18 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
     await perform("coffee-decision", async () => {
       const result = await submitCoffeeDecisionRequest(wave.id, input);
       if (result.wave) setWave(result.wave);
+      await onRefreshTask();
+    });
+  }
+
+  async function saveModel(model: string, reasoningEffort: string) {
+    if (!wave || wave.status !== "ready" || busy) return;
+    await perform("model", async () => {
+      const result = await updateWave(wave.id, {
+        version: wave.version,
+        policy: { executor: { model, reasoningEffort } },
+      });
+      setWave(result.wave);
       await onRefreshTask();
     });
   }
@@ -270,6 +295,15 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
       <header className="wave-heading">
         <h2>{text("Wave", "Wave")}</h2>
         {wave && statusLabel && <span className={`wave-status is-${wave.status}`}>{statusLabel}</span>}
+        {canCreateNext && (
+          <button
+            className="button secondary"
+            type="button"
+            onClick={() => setCreatingNext(true)}
+          >
+            {text("创建下一条 Wave", "Create next Wave")}
+          </button>
+        )}
       </header>
 
       {wave === null && !showCreateForm ? (
@@ -286,12 +320,34 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
           />
           <div className="wave-create-options">
             <select
+              value={waveKind}
+              aria-label={text("Wave 类型", "Wave kind")}
+              onChange={(event) => {
+                const next = event.target.value === "execution" ? "execution" : "research";
+                setWaveKind(next);
+                if (next === "research" && executorType === "codex-task") {
+                  setExecutorType("local");
+                }
+              }}
+            >
+              <option value="research">{text("研究", "Research")}</option>
+              <option value="execution">{text("执行", "Execution")}</option>
+            </select>
+            <select
               value={executorType}
               aria-label={text("执行器", "Executor")}
-              onChange={(event) => setExecutorType(event.target.value === "codex-research" ? "codex-research" : "local")}
+              onChange={(event) => {
+                const value = event.target.value;
+                setExecutorType(
+                  value === "codex-research" || value === "codex-task" ? value : "local",
+                );
+              }}
             >
               <option value="local">{text("本地执行", "Local executor")}</option>
               <option value="codex-research">{text("Codex 研究", "Codex research")}</option>
+              {waveKind === "execution" && (
+                <option value="codex-task">{text("Codex 执行", "Codex task")}</option>
+              )}
             </select>
             <select
               value={cadenceChoice}
@@ -310,7 +366,7 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
                 </option>
               ))}
             </select>
-            {executorType === "codex-research" && (
+            {(executorType === "codex-research" || executorType === "codex-task") && (
               <span className="wave-create-model">
                 {text(
                   `模型 ${waveDefaults.model} · 推理 ${waveDefaults.reasoningEffort}`,
@@ -326,8 +382,18 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
           >
             {busy === "create"
               ? text("创建中…", "Creating…")
-              : text("创建研究 Wave", "Create research Wave")}
+              : text("创建 Wave", "Create Wave")}
           </button>
+          {creatingNext && (
+            <button
+              className="button secondary"
+              type="button"
+              disabled={busy !== null}
+              onClick={() => setCreatingNext(false)}
+            >
+              {text("取消", "Cancel")}
+            </button>
+          )}
         </form>
       ) : wave && (
         <div className="wave-current">
@@ -346,6 +412,51 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
             )}
             <span>{text(`Run ${runs.length} · Artifact ${artifacts.length}`, `Runs ${runs.length} · artifacts ${artifacts.length}`)}</span>
           </div>
+
+          {wave.status === "ready"
+            && wave.policy.executor.type !== "local"
+            && wave.policy.executor.type !== "coffee-review" && (
+            <div className="wave-model-edit">
+              <select
+                value={wave.policy.executor.model ?? ""}
+                aria-label={text("模型", "Model")}
+                onChange={(event) => {
+                  const slug = event.target.value;
+                  const entry = AUTOMATION_MODELS.find((model) => model.slug === slug);
+                  void saveModel(slug, entry?.defaultEffort ?? "medium");
+                }}
+              >
+                {AUTOMATION_MODELS.some((model) => model.slug === wave.policy.executor.model)
+                  ? null
+                  : wave.policy.executor.model && (
+                    <option value={wave.policy.executor.model}>{wave.policy.executor.model}</option>
+                  )}
+                {AUTOMATION_MODELS.map((model) => (
+                  <option key={model.slug} value={model.slug}>{model.label}</option>
+                ))}
+              </select>
+              <select
+                value={wave.policy.executor.reasoningEffort ?? ""}
+                aria-label={text("推理强度", "Reasoning effort")}
+                onChange={(event) => void saveModel(
+                  wave.policy.executor.model ?? "",
+                  event.target.value,
+                )}
+              >
+                {(() => {
+                  const entry = AUTOMATION_MODELS.find(
+                    (model) => model.slug === wave.policy.executor.model,
+                  );
+                  const efforts = [...(entry?.efforts ?? [])] as string[];
+                  const current = wave.policy.executor.reasoningEffort ?? "";
+                  const options = efforts.includes(current) ? efforts : [current, ...efforts];
+                  return options.filter(Boolean).map((effort) => (
+                    <option key={effort} value={effort}>{effort}</option>
+                  ));
+                })()}
+              </select>
+            </div>
+          )}
 
           <div className="wave-actions">
             {wave.status === "ready" && (
