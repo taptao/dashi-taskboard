@@ -69,7 +69,7 @@ function boundedPublicError(error) {
 export class WaveService {
   constructor({
     database, store, executors, emit = () => {}, now = () => new Date(),
-    leaseOwner = "taskboard", modelDefaults = {},
+    leaseOwner = "taskboard", modelDefaults = {}, sources = null,
   }) {
     this.database = database;
     this.store = store;
@@ -78,6 +78,7 @@ export class WaveService {
     this.now = now;
     this.leaseOwner = leaseOwner;
     this.modelDefaults = modelDefaults;
+    this.sources = sources;
     this.completions = new Map();
     this.activeExecutors = new Map();
     this.closed = false;
@@ -250,6 +251,23 @@ export class WaveService {
           days: provider.days ?? null,
           now: isoNow(this.now),
         }));
+      } else if (provider.type === "ref") {
+        const source = await this.sources?.get(provider.id) ?? null;
+        if (!source) throw new Error(`Wave source '${provider.id}' is not registered`);
+        if (source.type === "rss") {
+          pulled.push(...await pullRssInputs({
+            sourceUrl: source.config.sourceUrl,
+            now: isoNow(this.now),
+          }));
+        } else if (source.type === "tavily") {
+          pulled.push(...await pullTavilyInputs({
+            query: source.config.query,
+            days: source.config.days ?? null,
+            now: isoNow(this.now),
+          }));
+        } else {
+          throw new Error(`Wave source type '${source.type}' is not supported`);
+        }
       } else {
         throw new Error(`Wave provider '${provider.type}' is not supported`);
       }

@@ -40,6 +40,10 @@ import { CoffeeReviewExecutor } from "./waves/executors/coffee-review.mjs";
 import { CoffeeReviewService } from "./waves/coffee-review-service.mjs";
 import { CoffeeCatalogAdapter } from "./waves/extensions/coffee-catalog.mjs";
 import { DeepSeekExecutor } from "./waves/executors/deepseek.mjs";
+import { RecipeExecutor } from "./waves/executors/recipe.mjs";
+import { getRecipe, listRecipes, registerRecipe } from "./waves/recipes/registry.mjs";
+import "./waves/recipes/builtin.mjs";
+import { WaveSourceStore } from "./waves/sources/store.mjs";
 import { registerWaveExtension } from "./waves/extensions/registry.mjs";
 import { executeLocal } from "./waves/executors/local.mjs";
 
@@ -1676,6 +1680,7 @@ export function resolveServerOptions(options = {}) {
     cloudConfigPath: options.cloudConfigPath ?? path.join(dataDirectory, "cloud-companion.json"),
     jiraConfigPath: options.jiraConfigPath ?? path.join(dataDirectory, "jira-connection.json"),
     clientStoragePath: options.clientStoragePath ?? path.join(dataDirectory, "client-storage.json"),
+    waveSourcesPath: options.waveSourcesPath ?? path.join(dataDirectory, "wave-sources.json"),
     staticDirectory: options.staticDirectory ?? path.join(PROJECT_ROOT, "dist", "web"),
     skillPath: options.skillPath ?? path.join(PROJECT_ROOT, "skills", "manage-taskboard", "SKILL.md"),
     codexExecutable: resolveCodexExecutable({ explicit: options.codexExecutable }),
@@ -1738,10 +1743,12 @@ export function createTaskboardServer(options = {}) {
     skillPath: resolved.skillPath,
     listComments: async (taskId) => database.listComments(taskId),
   });
+  const waveSources = new WaveSourceStore({ filePath: resolved.waveSourcesPath });
   const executors = {
     local: executeLocal,
     "codex-research": codexResearch,
     "codex-task": codexTask,
+    recipe: new RecipeExecutor({ getRecipe }),
   };
   if (coffeeCatalog) {
     executors["coffee-review"] = new CoffeeReviewExecutor({
@@ -1765,6 +1772,7 @@ export function createTaskboardServer(options = {}) {
     database,
     store: database.waves,
     executors,
+    sources: waveSources,
     emit: (type, payload) => events.emit(type, payload),
     now,
     leaseOwner: `taskboard:${process.pid}`,
@@ -2157,7 +2165,10 @@ export function createTaskboardServer(options = {}) {
       }
       const isWaveRoute = pathname.startsWith("/api/waves/")
         || /^\/api\/tasks\/[^/]+\/waves$/.test(pathname);
-      if (isWaveRoute) assertLoopbackRequest(request);
+      const isWaveSourceRoute = pathname === "/api/recipes"
+        || pathname === "/api/wave-sources"
+        || /^\/api\/wave-sources\/[^/]+$/.test(pathname);
+      if (isWaveRoute || isWaveSourceRoute) assertLoopbackRequest(request);
       const isMachineCapabilityRoute = pathname === "/api/meta"
         || pathname === "/api/device-workspaces"
         || /^\/api\/projects\/[^/]+\/development-contexts$/.test(pathname);
@@ -2656,6 +2667,55 @@ export function createTaskboardServer(options = {}) {
         } catch (error) {
           throw asCoffeeReviewApiError(error, asWaveApiError);
         }
+      }
+
+      if (pathname === "/api/recipes") {
+        if (request.method !== "GET") return methodNotAllowed(response, ["GET"]);
+        return sendJson(response, 200, {
+          recipes: listRecipes().map((recipe) => ({
+            id: recipe.id,
+            title: recipe.title,
+            description: recipe.description ?? null,
+          })),
+        });
+      }
+      if (pathname === "/api/wave-sources") {
+        if (request.method === "GET") {
+          return sendJson(response, 200, { sources: await waveSources.list() });
+        }
+        if (request.method === "POST") {
+          const body = await readJson(request);
+          assertAllowedKeys(body, new Set(["name", "type", "config"]));
+          const type = typeof body.type === "string" ? body.type : "";
+          if (type !== "rss" && type !== "tavily") {
+            throw new ApiError(400, "INVALID_FIELD", "'type' must be 'rss' or 'tavily'");
+          }
+          const config = body.config ?? {};
+          if (type === "rss") {
+            if (typeof config.sourceUrl !== "string" || !config.sourceUrl.trim()) {
+              throw new ApiError(400, "INVALID_FIELD", "RSS source requires config.sourceUrl");
+            }
+            try {
+              new URL(config.sourceUrl);
+            } catch {
+              throw new ApiError(400, "INVALID_FIELD", "config.sourceUrl must be a URL");
+            }
+          }
+          if (type === "tavily") {
+            if (typeof config.query !== "string" || !config.query.trim()) {
+              throw new ApiError(400, "INVALID_FIELD", "Tavily source requires config.query");
+            }
+          }
+          const source = await waveSources.create({ name: body.name, type, config });
+          return sendJson(response, 201, { source });
+        }
+        return methodNotAllowed(response, ["GET", "POST"]);
+      }
+      const waveSourceRoute = pathname.match(/^\/api\/wave-sources\/([^/]+)$/);
+      if (waveSourceRoute) {
+        if (request.method !== "DELETE") return methodNotAllowed(response, ["DELETE"]);
+        const sourceId = decodeRouteSegment(waveSourceRoute[1], "Wave source id");
+        return sendJson(response, 200, { deleted: await waveSources.remove(sourceId) });
       }
 
 

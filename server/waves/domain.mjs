@@ -79,13 +79,18 @@ function normalizeProvider(value) {
   if (!isPlainObject(value)) {
     throw new Error("policy.provider must be an object or an array of objects");
   }
-  rejectUnknownKeys(value, ["type", "sourceUrl", "query", "days"], "policy.provider");
+  rejectUnknownKeys(value, ["type", "sourceUrl", "query", "days", "id"], "policy.provider");
   const providerType = value.type ?? POLICY_DEFAULTS.provider.type;
   if (providerType === "manual" && Object.keys(value).length > 1) {
     throw new Error("manual provider takes no extra fields");
   }
-  if (!["manual", "rss", "tavily"].includes(providerType)) {
-    throw new Error("policy.provider.type must be 'manual', 'rss' or 'tavily'");
+  if (!["manual", "rss", "tavily", "ref"].includes(providerType)) {
+    throw new Error("policy.provider.type must be 'manual', 'rss', 'tavily' or 'ref'");
+  }
+  if (providerType === "ref") {
+    if (typeof value.id !== "string" || !value.id.trim()) {
+      throw new Error("ref provider requires an id");
+    }
   }
   if (providerType === "rss") {
     if (typeof value.sourceUrl !== "string" || !value.sourceUrl.trim()) {
@@ -113,6 +118,7 @@ function normalizeProvider(value) {
     ...(providerType === "tavily"
       ? { query: value.query, ...(value.days !== undefined ? { days: value.days } : {}) }
       : {}),
+    ...(providerType === "ref" ? { id: value.id.trim() } : {}),
   };
 }
 
@@ -144,19 +150,26 @@ export function normalizeWavePolicy(value = {}) {
     throw new Error("policy.version must be 1");
   }
   const providers = rawProviders.map(normalizeProvider);
-  rejectUnknownKeys(executor, ["type", "model", "reasoningEffort", "sandbox"], "policy.executor");
+  rejectUnknownKeys(executor, ["type", "model", "reasoningEffort", "sandbox", "recipeId"], "policy.executor");
   const executorType = executor.type ?? POLICY_DEFAULTS.executor.type;
-  if (!["local", "codex-research", "coffee-review", "codex-task", "deepseek"].includes(executorType)) {
+  if (!["local", "codex-research", "coffee-review", "codex-task", "deepseek", "recipe"].includes(executorType)) {
     throw new Error(
-      "policy.executor.type must be 'local', 'codex-research', 'coffee-review', 'codex-task' or 'deepseek'",
+      "policy.executor.type must be 'local', 'codex-research', 'coffee-review', 'codex-task', 'deepseek' or 'recipe'",
     );
+  }
+  if (executorType === "recipe") {
+    if (typeof executor.recipeId !== "string" || !executor.recipeId.trim()) {
+      throw new Error("recipe executor requires a recipeId");
+    }
   }
   for (const key of ["model", "reasoningEffort"]) {
     if (executor[key] !== undefined && executor[key] !== null && typeof executor[key] !== "string") {
       throw new Error(`policy.executor.${key} must be a string or null`);
     }
   }
-  const fixedSandbox = executorType === "codex-task" ? "workspace-write" : "read-only";
+  const fixedSandbox = (executorType === "codex-task" || executorType === "recipe")
+    ? "workspace-write"
+    : "read-only";
   if (executor.sandbox !== undefined && executor.sandbox !== fixedSandbox) {
     throw new Error(`policy.executor.sandbox must be '${fixedSandbox}'`);
   }
@@ -174,6 +187,7 @@ export function normalizeWavePolicy(value = {}) {
       model: executor.model ?? null,
       reasoningEffort: executor.reasoningEffort ?? null,
       sandbox: fixedSandbox,
+      ...(executorType === "recipe" ? { recipeId: executor.recipeId.trim() } : {}),
     },
     limits: {
       maxInputs: boundedInteger(limits.maxInputs ?? POLICY_DEFAULTS.limits.maxInputs, "policy.limits.maxInputs", 1, 100),
