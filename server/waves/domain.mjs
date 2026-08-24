@@ -1,3 +1,5 @@
+import { isValidCronExpression } from "./cadence.mjs";
+
 export const WAVE_KINDS = ["research", "execution", "monitor", "coffee-review"];
 export const WAVE_ARTIFACT_KINDS = [
   "source", "evidence", "digest", "proposal", "deliverable", "policy_change",
@@ -62,51 +64,86 @@ export function waveOwnsTask(status) {
 }
 
 export function normalizeCadence(value) {
-  rejectUnknownKeys(value, ["type", "intervalMinutes"], "cadence");
+  rejectUnknownKeys(value, ["type", "intervalMinutes", "expr"], "cadence");
   if (value.type === "manual" && Object.keys(value).length === 1) return { type: "manual" };
   if (value.type === "interval" && Object.keys(value).length === 2 && CADENCE_INTERVALS.has(value.intervalMinutes)) {
     return { type: "interval", intervalMinutes: value.intervalMinutes };
   }
-  throw new Error("cadence must be { type: 'manual' } or a supported interval cadence");
+  if (value.type === "cron" && Object.keys(value).length === 2 && isValidCronExpression(value.expr)) {
+    return { type: "cron", expr: value.expr.trim() };
+  }
+  throw new Error("cadence must be manual, interval, or a valid cron expression");
 }
 
-export function normalizeWavePolicy(value = {}) {
-  rejectUnknownKeys(value, ["version", "provider", "executor", "limits"], "policy");
-  const provider = value.provider ?? POLICY_DEFAULTS.provider;
-  const executor = value.executor ?? POLICY_DEFAULTS.executor;
-  const limits = value.limits ?? POLICY_DEFAULTS.limits;
-
-  if (value.version !== undefined && value.version !== 1) {
-    throw new Error("policy.version must be 1");
+function normalizeProvider(value) {
+  if (!isPlainObject(value)) {
+    throw new Error("policy.provider must be an object or an array of objects");
   }
-  rejectUnknownKeys(provider, ["type", "sourceUrl", "query", "days"], "policy.provider");
-  const providerType = provider.type ?? POLICY_DEFAULTS.provider.type;
-  if (providerType === "manual" && Object.keys(provider).length > 1) {
+  rejectUnknownKeys(value, ["type", "sourceUrl", "query", "days"], "policy.provider");
+  const providerType = value.type ?? POLICY_DEFAULTS.provider.type;
+  if (providerType === "manual" && Object.keys(value).length > 1) {
     throw new Error("manual provider takes no extra fields");
   }
   if (!["manual", "rss", "tavily"].includes(providerType)) {
     throw new Error("policy.provider.type must be 'manual', 'rss' or 'tavily'");
   }
   if (providerType === "rss") {
-    if (typeof provider.sourceUrl !== "string" || !provider.sourceUrl.trim()) {
+    if (typeof value.sourceUrl !== "string" || !value.sourceUrl.trim()) {
       throw new Error("RSS provider requires a sourceUrl");
     }
     try {
-      new URL(provider.sourceUrl);
+      new URL(value.sourceUrl);
     } catch {
       throw new Error("RSS provider sourceUrl must be a URL");
     }
   }
   if (providerType === "tavily") {
-    if (typeof provider.query !== "string" || !provider.query.trim()) {
+    if (typeof value.query !== "string" || !value.query.trim()) {
       throw new Error("Tavily provider requires a query");
     }
-    if (provider.days !== undefined && (
-      !Number.isInteger(provider.days) || provider.days < 1 || provider.days > 30
+    if (value.days !== undefined && (
+      !Number.isInteger(value.days) || value.days < 1 || value.days > 30
     )) {
       throw new Error("Tavily provider days must be an integer between 1 and 30");
     }
   }
+  return {
+    type: providerType,
+    ...(providerType === "rss" ? { sourceUrl: value.sourceUrl } : {}),
+    ...(providerType === "tavily"
+      ? { query: value.query, ...(value.days !== undefined ? { days: value.days } : {}) }
+      : {}),
+  };
+}
+
+export function providerList(policy) {
+  const provider = policy?.provider ?? POLICY_DEFAULTS.provider;
+  return Array.isArray(provider) ? provider : [provider];
+}
+
+function normalizeOutput(value) {
+  rejectUnknownKeys(value, ["type", "path", "format"], "policy.output");
+  if (value.type !== "file") throw new Error("policy.output.type must be 'file'");
+  if (typeof value.path !== "string" || !value.path.trim()) {
+    throw new Error("policy.output.path is required");
+  }
+  const format = value.format ?? "jsonl";
+  if (format !== "jsonl") throw new Error("policy.output.format must be 'jsonl'");
+  return { type: "file", path: value.path.trim(), format };
+}
+
+export function normalizeWavePolicy(value = {}) {
+  rejectUnknownKeys(value, ["version", "provider", "executor", "limits", "output"], "policy");
+  const rawProviders = Array.isArray(value.provider)
+    ? value.provider
+    : [value.provider ?? POLICY_DEFAULTS.provider];
+  const executor = value.executor ?? POLICY_DEFAULTS.executor;
+  const limits = value.limits ?? POLICY_DEFAULTS.limits;
+
+  if (value.version !== undefined && value.version !== 1) {
+    throw new Error("policy.version must be 1");
+  }
+  const providers = rawProviders.map(normalizeProvider);
   rejectUnknownKeys(executor, ["type", "model", "reasoningEffort", "sandbox"], "policy.executor");
   const executorType = executor.type ?? POLICY_DEFAULTS.executor.type;
   if (!["local", "codex-research", "coffee-review", "codex-task", "deepseek"].includes(executorType)) {
@@ -125,15 +162,13 @@ export function normalizeWavePolicy(value = {}) {
   }
   rejectUnknownKeys(limits, ["maxInputs", "maxRunsPerDay", "timeoutSeconds"], "policy.limits");
 
+  const output = value.output === undefined || value.output === null
+    ? null
+    : normalizeOutput(value.output);
+
   return {
     version: 1,
-    provider: {
-      type: providerType,
-      ...(providerType === "rss" ? { sourceUrl: provider.sourceUrl } : {}),
-      ...(providerType === "tavily"
-        ? { query: provider.query, ...(provider.days !== undefined ? { days: provider.days } : {}) }
-        : {}),
-    },
+    provider: providers,
     executor: {
       type: executorType,
       model: executor.model ?? null,
@@ -145,6 +180,7 @@ export function normalizeWavePolicy(value = {}) {
       maxRunsPerDay: boundedInteger(limits.maxRunsPerDay ?? POLICY_DEFAULTS.limits.maxRunsPerDay, "policy.limits.maxRunsPerDay", 1, 100),
       timeoutSeconds: boundedInteger(limits.timeoutSeconds ?? POLICY_DEFAULTS.limits.timeoutSeconds, "policy.limits.timeoutSeconds", 30, 3600),
     },
+    ...(output ? { output } : {}),
   };
 }
 

@@ -3,11 +3,14 @@ import { createHash, randomUUID } from "node:crypto";
 import {
   normalizeCadence,
   normalizeWavePolicy,
+  providerList,
   resolveReviewOutcome,
 } from "./domain.mjs";
+import { cadenceNextRunAt } from "./cadence.mjs";
 import { normalizeManualInput } from "./input-providers/manual.mjs";
 import { pullRssInputs } from "./input-providers/rss.mjs";
 import { pullTavilyInputs } from "./input-providers/tavily.mjs";
+import { writeWaveOutput } from "./outputs/file.mjs";
 
 function waveError(code, message) {
   const error = new Error(message);
@@ -44,11 +47,6 @@ function executorMethod(executor) {
   if (typeof executor === "function") return executor;
   if (executor && typeof executor.execute === "function") return executor.execute.bind(executor);
   throw new Error("Wave Executor must provide execute()");
-}
-
-function cadenceNextRunAt(wave, nowIso) {
-  if (wave.cadence.type !== "interval") return null;
-  return new Date(new Date(nowIso).getTime() + wave.cadence.intervalMinutes * 60_000).toISOString();
 }
 
 function resolvedRunConfig(policy, defaults = {}) {
@@ -238,18 +236,25 @@ export class WaveService {
   }
 
   async #pullProviderInputs(wave) {
-    const provider = wave.policy.provider;
-    if (provider.type === "rss") {
-      return pullRssInputs({ sourceUrl: provider.sourceUrl, now: isoNow(this.now) });
+    const pulled = [];
+    for (const provider of providerList(wave.policy)) {
+      if (provider.type === "manual") continue;
+      if (provider.type === "rss") {
+        pulled.push(...await pullRssInputs({
+          sourceUrl: provider.sourceUrl,
+          now: isoNow(this.now),
+        }));
+      } else if (provider.type === "tavily") {
+        pulled.push(...await pullTavilyInputs({
+          query: provider.query,
+          days: provider.days ?? null,
+          now: isoNow(this.now),
+        }));
+      } else {
+        throw new Error(`Wave provider '${provider.type}' is not supported`);
+      }
     }
-    if (provider.type === "tavily") {
-      return pullTavilyInputs({
-        query: provider.query,
-        days: provider.days ?? null,
-        now: isoNow(this.now),
-      });
-    }
-    throw new Error(`Wave provider '${provider.type}' is not supported`);
+    return pulled;
   }
 
   async #completeRun(run, claimedWave) {
@@ -303,8 +308,18 @@ export class WaveService {
         summary: outcome.summary,
         artifacts,
         cursor,
-        nextRunAt: cadenceNextRunAt(claimedWave, isoNow(this.now)),
+        nextRunAt: cadenceNextRunAt(claimedWave.cadence, isoNow(this.now)),
       });
+      const output = claimedWave.policy.output ?? null;
+      if (output) {
+        await writeWaveOutput({
+          output,
+          wave: claimedWave,
+          run: finished,
+          artifacts: this.store.listArtifacts(claimedWave.id)
+            .filter((artifact) => artifact.runId === finished.id),
+        });
+      }
       const wave = this.getWave(claimedWave.id);
       this.#emitRun(wave, finished);
       for (const artifact of this.store.listArtifacts(wave.id)) {

@@ -11,6 +11,7 @@
   },
   "scripts": {
     "codex": "node scripts/codex-injector.mjs --launch --watch --open --port 9231",
+    "codex:shared": "bash scripts/start-shared-codex-cdp.sh",
     "codex:inject": "node scripts/codex-injector.mjs --watch",
     "codex:daemon": "node scripts/codex-injector.mjs --daemon --open",
     "codex:refresh": "node scripts/codex-injector.mjs --refresh",
@@ -42,6 +43,7 @@
     "check": "npm run typecheck && npm run build && npm test"
   },
   "dependencies": {
+    "cron-parser": "^5.10.0",
     "dhtmlx-gantt": "^10.0.0",
     "dompurify": "^3.4.13",
     "js-yaml": "4.1.1",
@@ -59,11 +61,11 @@
   },
   "devDependencies": {
     "@tauri-apps/cli": "2.11.4",
+    "@testing-library/react": "^16.3.2",
     "@types/js-yaml": "4.0.9",
     "@types/react": "^19.2.17",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.3",
-    "@testing-library/react": "^16.3.2",
     "jsdom": "^27.4.0",
     "miniflare": "^4.20260722.0",
     "typescript": "^7.0.2",
