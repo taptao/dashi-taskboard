@@ -10,7 +10,7 @@ registerRecipe({
   steps: [
     {
       name: "生成雷达报告",
-      run: "ssh -o BatchMode=yes root@192.168.31.150 'python3 /root/.openclaw/workspace/money-radar/run.py --set ai_personal_brand --max 8 --depth advanced --time week'",
+      run: "ssh -o BatchMode=yes root@192.168.31.150 'export PATH=/root/.local/share/pnpm:$PATH && python3 /root/.openclaw/workspace/money-radar/run.py --set ai_personal_brand --max 8 --depth advanced --time week'",
     },
     {
       name: "机会提炼 Top2",
