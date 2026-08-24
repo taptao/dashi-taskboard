@@ -2,7 +2,7 @@
 
 **日期：** 2026-08-24
 
-**状态：** 产品与架构设计稿，待用户审阅
+**状态：** 已完成架构收敛，待用户最终审阅
 
 **适用范围：** dashi-taskboard 本地与工作区产品形态
 
@@ -34,8 +34,10 @@ Workspace → Stage → Wave → Artifact → Gate
 - Artifact 是每个阶段留下的明确产物；
 - Gate 决定哪些产物进入下一阶段或 Taskboard。
 
-模型不是产品本身。DeepSeek、Codex 或其他模型通过统一的 Model Harness 参与某一阶段的
-具体加工，但阶段、状态、版本、来源关系、审批和 Task 推进始终由 Wave Workspace 掌握。
+模型不是产品本身。第一版以 DeepSeek Harness Plugin 作为首选智能 Worker，通过统一的
+`ModelHarness` 契约参与某一阶段的具体加工；阶段、状态、版本、来源关系、审批和 Task
+推进始终由 Wave Workspace 掌握。现有 DeepSeek API 直连只保留为无工具、单轮加工的
+受限降级执行器。
 
 ## 2. 产品定义
 
@@ -219,10 +221,53 @@ Gate 是阶段之间的明确决策，不是图上的装饰节点。Gate 支持�
 Model Harness 是把 DeepSeek、Codex 或其他模型包装成受约束执行器的适配层。模型负责
 理解和加工，Harness 负责准备工作环境并把结果转换为产品可接受的结构。
 
-第一版可以以 DeepSeek 为主要模型，因此用户配置中可显示“DeepSeek 执行器”；内部接口
-使用 `ModelHarness`，避免产品与单一模型绑定。
+第一版使用 DeepSeek Harness Plugin 作为首选实现。用户界面显示“DeepSeek Harness”，
+内部仍使用 `ModelHarness` 契约，避免 Stream、Wave 和 Artifact 与单一模型绑定。
 
-### 6.2 Harness 负责什么
+### 6.2 架构决策
+
+Taskboard 和 DeepSeek Harness 的职责关系固定为：
+
+```text
+Wave Workspace
+  产品界面、Stream、Stage、Artifact、Gate、Task
+                    ↓ Stage Run
+Wave Engine
+  增量、调度、输入快照、状态、恢复、结果校验
+                    ↓ ModelHarness 契约
+Harness Executor Adapter
+  启动或复用 Worker、创建 Session、传递权限和 Schema
+                    ↓
+DeepSeek Harness Plugin Worker
+  Agent Loop、模型调用、受控工具、阶段加工
+                    ↓ 结构化候选结果
+Wave Engine
+  保存 Artifact、Lineage，创建 Gate
+```
+
+Taskboard 数据库是唯一业务权威。Harness Session 是一次 Stage Run 的执行记录，可以用于
+诊断和恢复模型上下文，但不作为 Stream、Artifact、Gate 或 Task 的事实来源。
+
+不引入 LangGraph、Temporal、Dify、Mastra 或第二套工作流引擎。现有 Wave Engine 已具备
+本地调度、Run、Artifact、租约和重启恢复基础；第一版只补齐 Stream/Stage 产品模型和
+Harness 执行适配。只有真实运行证明现有恢复能力不足时，才重新评估底层运行框架。
+
+### 6.3 DeepSeek Harness Plugin 形态
+
+插件由两个互相独立的部分组成：
+
+1. **Web Entry**：复用现有 `integrations/deepseek-harness`，在 Harness 侧栏打开当前
+   Taskboard 的 Wave Workspace；
+2. **Headless Worker**：由 Taskboard 按需启动或复用，不依赖 Harness Web 页面是否打开，
+   通过 Harness JSON-RPC/SDK 接收 Stage Run 并返回结构化结果。
+
+Web Entry 只负责入口和宿主体验；Headless Worker 才负责运行。关闭 DeepSeek Harness
+桌面页面不会停止定时 Wave，也不会影响等待 Gate 的业务状态。
+
+Taskboard 不把整个 Wave Engine 写成 Harness 插件。这样即使插件未安装、Harness 暂时不可用
+或未来替换执行后端，历史产物、人工 Gate 和 Taskboard 仍然完整可用。
+
+### 6.4 Harness 负责什么
 
 每次 Stage Run 中，Harness 负责：
 
@@ -235,7 +280,7 @@ Model Harness 是把 DeepSeek、Codex 或其他模型包装成受约束执行器
 7. 记录模型、版本、耗时、用量和工具调用摘要；
 8. 将成功结果或明确失败交还 Wave Engine。
 
-### 6.3 Harness 不负责什么
+### 6.5 Harness 不负责什么
 
 Harness 不得：
 
@@ -248,7 +293,26 @@ Harness 不得：
 - 在未授权阶段调用任意工具；
 - 把模型对话当成最终产物。
 
-### 6.4 阶段工具边界
+### 6.6 Wave 专用工具
+
+DeepSeek Harness Plugin 只向本次 Stage Session 注册以下领域工具：
+
+| 工具 | 作用 | 数据权限 |
+| --- | --- | --- |
+| `wave_get_context` | 读取目标、策略、输入快照和输出 Schema | 只读本次 Run |
+| `wave_search_artifacts` | 查询当前 Stream 的历史产物 | 只读、按 Stage 限制 |
+| `wave_read_source` | 读取输入快照中已授权的原始来源 | 只读指定 Source |
+| `wave_emit_artifact` | 提交一个候选 Artifact | 写入 Run 暂存区，不直接入业务库 |
+| `wave_link_artifacts` | 声明来源、支持、反对、合并或替代关系 | 写入 Run 暂存区 |
+| `wave_finish` | 提交摘要、不确定性、建议决定和下一波建议 | 结束本次 Stage Session |
+
+这些工具通过 Taskboard 的受限 Run Token 调用内部 API。Token 只绑定一个 `runId`、一个
+Stage 和一组可读对象，并在 Run 结束后失效。Harness 不获得 Taskboard 数据库文件权限。
+
+`wave_emit_artifact` 和 `wave_link_artifacts` 只形成候选结果。Wave Engine 在 Session 完成后
+统一做 Schema 校验并在事务中保存，避免模型完成一半时留下部分业务产物。
+
+### 6.7 阶段工具边界
 
 工具按阶段配置，而不是给模型一个全能工具箱：
 
@@ -260,7 +324,7 @@ Harness 不得：
 | Ideas | 约束检查、方案比较、风险分析 | 自动立项、自动承诺资源 |
 | Tasks | 只读项目上下文、生成任务草案 | 自动批准、自动标记完成 |
 
-### 6.5 Harness 输入输出契约
+### 6.8 Harness 输入输出契约
 
 输入示例：
 
@@ -292,6 +356,19 @@ Harness 不得：
 
 输出通过 Schema 校验只说明系统可读取，不表示内容正确。是否向前推进仍由规则或人工 Gate
 决定。
+
+### 6.9 三种执行后端
+
+第一版保留统一契约下的三种执行方式，但不要求能力完全相同：
+
+| 后端 | 定位 | 能力 |
+| --- | --- | --- |
+| `deepseek-harness` | 首选智能 Worker | 多轮 Agent、阶段工具、Session、可中断 |
+| `deepseek-direct` | 降级路径 | 单轮 API、无工具、只处理已给定输入 |
+| `local` | 确定性轻量处理 | Delta、去重、计数、无模型规则 |
+
+某个 Stage 配置了必须使用的工具时，不允许静默从 Harness 降级到直连 API。页面应明确显示
+“Harness 不可用”，由用户选择稍后重试或切换为能力足够的执行方式。
 
 ## 7. Wave Engine
 
@@ -325,8 +402,10 @@ Skip 不生成下游内容，但必须留下可读的检查说明，不显示为
   → 用户点击“运行一波”，或增量条件自动触发
   → Wave Engine 检查上次游标后的新 Source Items
   → 创建 Input Snapshot 和 Wave
-  → 当前 Stage Runner 调用 Model Harness
-  → Harness 读取授权材料并生成结构化结果
+  → Harness Executor Adapter 启动或复用 Headless Harness Worker
+  → 为本 Stage Run 创建受限 Session 和短期 Run Token
+  → Harness Plugin 通过 Wave 专用工具读取授权材料并提交候选结果
+  → Harness 完成后，Adapter 返回结构化 Stage Result
   → Wave Engine 保存 Artifacts 与来源关系
   → 计算数量收敛和结论变化
   → 若需决策，创建 Gate；否则记录 Skip/Micro 结果
@@ -571,7 +650,10 @@ Project 中创建 Stream
 - Project 与 Workspace 范围切换；
 - 固定五阶段工作台；
 - 手动触发和一种真实增量来源；
-- 一个 DeepSeek Model Harness；
+- 一个 DeepSeek Harness Plugin Headless Worker；
+- Harness 侧栏中的 Wave Workspace 入口；
+- `deepseek-harness`、`deepseek-direct` 与 `local` 统一执行契约；
+- 六个受 Run Token 约束的 Wave 领域工具；
 - 每阶段受控工具配置；
 - Artifact 类型化展示；
 - 单次 Wave 和两次 Wave 对比；
@@ -586,6 +668,7 @@ Project 中创建 Stream
 - 聊天渠道和消息网关；
 - 插件市场；
 - 云端分布式调度；
+- LangGraph、Temporal、Dify、Mastra 或其他工作流内核迁移；
 - 全自动批准 Idea；
 - 任意脚本执行；
 - 同时交付多个垂直模板。
@@ -600,12 +683,15 @@ Project 中创建 Stream
 4. 阶段之间显示明确的数量收敛，而不是重叠运行线；
 5. 每个 Artifact 能反查来源和生成它的 Wave；
 6. 第二波能明确读取第一波已批准产物和最新策略；
-7. DeepSeek 失败不会改变 Gate 或 Task 状态；
+7. DeepSeek Harness 失败不会留下半成品 Artifact，也不会改变 Gate 或 Task 状态；
 8. 用户批准一个真实 Idea 后，Taskboard 出现原生 Task；
 9. Task 能返回原 Idea、Wave 和关键证据；
 10. 服务重启后未完成 Wave 和历史产物仍可查看；
 11. 不理解 Run、Event、JSON 或模型调用的用户，也能说清每一波发生了什么；
 12. 页面中显示的数量全部来自真实数据，不创建演示波次混入生产历史。
+13. 关闭 Harness Web 页面后，已调度 Wave 仍可由 Headless Worker 运行；
+14. Harness Session 只能读取本次 Run 授权的数据，不能直接修改 Taskboard 业务状态；
+15. Harness 不可用且阶段需要工具时，系统明确等待重试，不静默降级为能力不足的单轮调用。
 
 ## 16. 成功标准
 
