@@ -32,7 +32,7 @@ const completedResearchWave: Wave = {
   cadence: { type: "manual" },
   policy: {
     version: 1,
-    provider: { type: "manual" },
+    provider: [{ type: "manual" }],
     executor: {
       type: "codex-research",
       model: "gpt-5.6-terra",

@@ -11809,3 +11809,10 @@ kbd {
   color: var(--text-secondary);
   margin-top: 1px;
 }
+
+.wave-source-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}

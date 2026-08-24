@@ -99,6 +99,7 @@ function cadenceLabel(
   language: TaskboardLanguage,
 ): string {
   if (cadence.type === "manual") return language === "zh" ? "手动触发" : "manual";
+  if (cadence.type === "cron") return `cron ${cadence.expr}`;
   return language === "zh"
     ? `每 ${cadence.intervalMinutes} 分钟`
     : `every ${cadence.intervalMinutes} min`;
@@ -122,17 +123,38 @@ function executorLabel(wave: Wave, language: TaskboardLanguage): string {
 }
 
 function providerLabel(wave: Wave, language: TaskboardLanguage): string {
-  const provider = wave.policy.provider;
-  if (provider.type === "rss") {
-    return language === "zh" ? `RSS · ${provider.sourceUrl}` : `RSS · ${provider.sourceUrl}`;
-  }
+  const providers = Array.isArray(wave.policy.provider)
+    ? wave.policy.provider
+    : [wave.policy.provider];
+  const labels = providers.map((provider) => {
+    if (provider.type === "rss") return `RSS · ${provider.sourceUrl}`;
+    if (provider.type === "tavily") {
+      const days = provider.days ? ` · ${provider.days}d` : "";
+      return `Tavily · ${provider.query}${days}`;
+    }
+    return language === "zh" ? "手动输入" : "manual input";
+  });
+  return labels.join(" + ");
+}
+
+function providerLabelForProvider(
+  provider: { type: string; sourceUrl?: string; query?: string; days?: number },
+  language: TaskboardLanguage,
+): string {
+  if (provider.type === "rss") return `RSS · ${provider.sourceUrl ?? ""}`;
   if (provider.type === "tavily") {
     const days = provider.days ? ` · ${provider.days}d` : "";
-    return language === "zh"
-      ? `Tavily · ${provider.query}${days}`
-      : `Tavily · ${provider.query}${days}`;
+    return `Tavily · ${provider.query ?? ""}${days}`;
   }
   return language === "zh" ? "手动输入" : "manual input";
+}
+
+interface SourceDraft {
+  id: string;
+  type: "manual" | "rss" | "tavily";
+  sourceUrl: string;
+  query: string;
+  days: string;
 }
 
 function relativeTime(value: string, locale: string): string {
@@ -170,11 +192,10 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
   const [objective, setObjective] = useState("");
   const [waveKind, setWaveKind] = useState<"research" | "execution" | "coffee-review">("research");
   const [executorType, setExecutorType] = useState<"local" | "codex-research" | "codex-task" | "deepseek">("local");
-  const [cadenceChoice, setCadenceChoice] = useState<"manual" | (typeof CADENCE_OPTIONS)[number]>("manual");
-  const [providerChoice, setProviderChoice] = useState<"manual" | "rss" | "tavily">("manual");
-  const [sourceUrl, setSourceUrl] = useState("");
-  const [tavilyQuery, setTavilyQuery] = useState("");
-  const [tavilyDays, setTavilyDays] = useState("");
+  const [cadenceChoice, setCadenceChoice] = useState<"manual" | "cron" | (typeof CADENCE_OPTIONS)[number]>("manual");
+  const [cronExpr, setCronExpr] = useState("");
+  const [sources, setSources] = useState<SourceDraft[]>([{ id: "source-0", type: "manual", sourceUrl: "", query: "", days: "" }]);
+  const [outputPath, setOutputPath] = useState("");
   const [rejecting, setRejecting] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
   const [creatingNext, setCreatingNext] = useState(false);
@@ -248,22 +269,25 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
     const trimmed = objective.trim();
     if (!trimmed || busy) return;
     void perform("create", async () => {
-      const cadence = cadenceChoice === "manual"
-        ? { type: "manual" as const }
-        : { type: "interval" as const, intervalMinutes: cadenceChoice };
-      const provider: WavePolicyInput["provider"] = providerChoice === "rss"
-        ? { type: "rss", sourceUrl: sourceUrl.trim() }
-        : providerChoice === "tavily"
-          ? {
-            type: "tavily",
-            query: tavilyQuery.trim(),
-            ...(Number.isInteger(Number(tavilyDays)) && Number(tavilyDays) > 0
-              ? { days: Number(tavilyDays) }
+      const cadence: WaveCadence = cadenceChoice === "manual"
+        ? { type: "manual" }
+        : cadenceChoice === "cron"
+          ? { type: "cron", expr: cronExpr.trim() }
+          : { type: "interval", intervalMinutes: cadenceChoice };
+      const providers = sources
+        .filter((source) => source.type !== "manual")
+        .map((source) => source.type === "rss"
+          ? { type: "rss" as const, sourceUrl: source.sourceUrl.trim() }
+          : {
+            type: "tavily" as const,
+            query: source.query.trim(),
+            ...(Number.isInteger(Number(source.days)) && Number(source.days) > 0
+              ? { days: Number(source.days) }
               : {}),
-          }
-          : { type: "manual" };
+          });
       const policy: WavePolicyInput = {
-        ...(providerChoice !== "manual" ? { provider } : {}),
+        ...(providers.length > 0 ? { provider: providers } : {}),
+        ...(outputPath.trim() ? { output: { type: "file" as const, path: outputPath.trim(), format: "jsonl" as const } } : {}),
         executor: executorType === "local"
           ? { type: "local" as const }
           : executorType === "deepseek"
@@ -414,8 +438,8 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
               aria-label={text("推进节奏", "Cadence")}
               onChange={(event) => {
                 const value = event.target.value;
-                setCadenceChoice(value === "manual"
-                  ? "manual"
+                setCadenceChoice(value === "manual" || value === "cron"
+                  ? value
                   : Number(value) as (typeof CADENCE_OPTIONS)[number]);
               }}
             >
@@ -425,51 +449,113 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
                   {text(`每 ${minutes} 分钟`, `Every ${minutes} min`)}
                 </option>
               ))}
+              <option value="cron">{text("cron 表达式", "Cron expression")}</option>
             </select>
-            <select
-              value={providerChoice}
-              aria-label={text("数据源", "Source")}
-              onChange={(event) => {
-                const value = event.target.value;
-                setProviderChoice(value === "rss" || value === "tavily" ? value : "manual");
-              }}
-            >
-              <option value="manual">{text("手动输入", "Manual input")}</option>
-              <option value="rss">RSS</option>
-              <option value="tavily">Tavily 搜索</option>
-            </select>
-            {providerChoice === "rss" && (
+            {cadenceChoice === "cron" && (
               <input
                 className="wave-create-source"
-                type="url"
-                value={sourceUrl}
-                placeholder={text("Feed URL（如 …/atom.xml）", "Feed URL (e.g. …/atom.xml)")}
-                aria-label={text("RSS 地址", "RSS feed URL")}
-                onChange={(event) => setSourceUrl(event.target.value)}
+                type="text"
+                value={cronExpr}
+                placeholder={text("如 30 8 * * *", "e.g. 30 8 * * *")}
+                aria-label={text("cron 表达式", "Cron expression")}
+                onChange={(event) => setCronExpr(event.target.value)}
               />
             )}
-            {providerChoice === "tavily" && (
-              <>
-                <input
-                  className="wave-create-source"
-                  type="text"
-                  value={tavilyQuery}
-                  placeholder={text("搜索词…", "Search query…")}
-                  aria-label={text("搜索词", "Search query")}
-                  onChange={(event) => setTavilyQuery(event.target.value)}
-                />
-                <input
-                  className="wave-create-source wave-create-days"
-                  type="number"
-                  min={1}
-                  max={30}
-                  value={tavilyDays}
-                  placeholder={text("近 N 天（可选）", "Days (optional)")}
-                  aria-label={text("搜索时间范围", "Days")}
-                  onChange={(event) => setTavilyDays(event.target.value)}
-                />
-              </>
-            )}
+            {sources.map((source, index) => (
+              <div className="wave-source-row" key={source.id}>
+                <select
+                  value={source.type}
+                  aria-label={text("数据源", "Source")}
+                  onChange={(event) => {
+                    const type = event.target.value === "rss" || event.target.value === "tavily"
+                      ? event.target.value
+                      : "manual";
+                    setSources((current) => current.map((item, i) => (
+                      i === index ? { ...item, type } : item
+                    )));
+                  }}
+                >
+                  <option value="manual">{text("手动输入", "Manual input")}</option>
+                  <option value="rss">RSS</option>
+                  <option value="tavily">Tavily 搜索</option>
+                </select>
+                {source.type === "rss" && (
+                  <input
+                    className="wave-create-source"
+                    type="url"
+                    value={source.sourceUrl}
+                    placeholder={text("Feed URL", "Feed URL")}
+                    aria-label={text("RSS 地址", "RSS feed URL")}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setSources((current) => current.map((item, i) => (
+                        i === index ? { ...item, sourceUrl: value } : item
+                      )));
+                    }}
+                  />
+                )}
+                {source.type === "tavily" && (
+                  <>
+                    <input
+                      className="wave-create-source"
+                      type="text"
+                      value={source.query}
+                      placeholder={text("搜索词…", "Search query…")}
+                      aria-label={text("搜索词", "Search query")}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setSources((current) => current.map((item, i) => (
+                          i === index ? { ...item, query: value } : item
+                        )));
+                      }}
+                    />
+                    <input
+                      className="wave-create-source wave-create-days"
+                      type="number"
+                      min={1}
+                      max={30}
+                      value={source.days}
+                      placeholder={text("近 N 天", "Days")}
+                      aria-label={text("搜索时间范围", "Days")}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setSources((current) => current.map((item, i) => (
+                          i === index ? { ...item, days: value } : item
+                        )));
+                      }}
+                    />
+                  </>
+                )}
+                <button
+                  className="button secondary"
+                  type="button"
+                  disabled={busy !== null || sources.length <= 1}
+                  aria-label={text("移除数据源", "Remove source")}
+                  onClick={() => setSources((current) => current.filter((item) => item.id !== source.id))}
+                >
+                  {text("移除", "Remove")}
+                </button>
+              </div>
+            ))}
+            <button
+              className="button secondary"
+              type="button"
+              disabled={busy !== null || sources.length >= 5}
+              onClick={() => setSources((current) => [
+                ...current,
+                { id: `source-${Date.now()}-${current.length}`, type: "manual", sourceUrl: "", query: "", days: "" },
+              ])}
+            >
+              {text("添加数据源", "Add source")}
+            </button>
+            <input
+              className="wave-create-source"
+              type="text"
+              value={outputPath}
+              placeholder={text("落盘路径（可选，JSONL）", "Output path (optional, JSONL)")}
+              aria-label={text("落盘路径", "Output path")}
+              onChange={(event) => setOutputPath(event.target.value)}
+            />
             {(executorType === "codex-research" || executorType === "codex-task") && (
               <span className="wave-create-model">
                 {text(
@@ -483,8 +569,11 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
             className="button primary"
             type="submit"
             disabled={!objective.trim() || busy === "create"
-              || (providerChoice === "rss" && !sourceUrl.trim())
-              || (providerChoice === "tavily" && !tavilyQuery.trim())}
+              || (cadenceChoice === "cron" && !cronExpr.trim())
+              || sources.some((source) => (
+                (source.type === "rss" && !source.sourceUrl.trim())
+                || (source.type === "tavily" && !source.query.trim())
+              ))}
           >
             {busy === "create"
               ? text("创建中…", "Creating…")

@@ -40,7 +40,8 @@ export type WaveArtifactKind =
 
 export type WaveCadence =
   | { type: "manual" }
-  | { type: "interval"; intervalMinutes: 5 | 10 | 15 | 30 | 60 };
+  | { type: "interval"; intervalMinutes: 5 | 10 | 15 | 30 | 60 }
+  | { type: "cron"; expr: string };
 
 export type WaveProvider =
   | { type: "manual" }
@@ -49,7 +50,8 @@ export type WaveProvider =
 
 export interface WavePolicy {
   version: 1;
-  provider: WaveProvider;
+  provider: WaveProvider[];
+  output?: { type: "file"; path: string; format: "jsonl" };
   executor: {
     type: "local" | "codex-research" | "coffee-review" | "deepseek";
     model: string | null;
@@ -127,7 +129,8 @@ export interface WaveArtifact {
 }
 
 export interface WavePolicyInput {
-  provider?: WaveProvider;
+  provider?: WaveProvider[];
+  output?: { type: "file"; path: string; format: "jsonl" };
   executor?: {
     type: "local" | "codex-research" | "codex-task" | "coffee-review" | "deepseek";
     model?: string | null;
