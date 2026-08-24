@@ -3,6 +3,7 @@ import { registerRecipe } from "./registry.mjs";
 // Money Radar 每日生成（本地执行版）：Tavily 检索 → 报告 + 机会卡 + 结构化事件库。
 // 脚本与配置均在本地 ~/.openclaw/workspace/（run.py / opportunities.py / config/mcporter.json，
 // tavily MCP key 见 ~/.mcporter/mcporter.json）。产物落在 ~/.openclaw/workspace/reports/。
+// 事件 id = 日期_标题内容哈希前 8 位（跨源/跨次幂等）；master 追加前去重。
 registerRecipe({
   id: "money-radar",
   title: "Money Radar 每日生成（本地）",
@@ -21,30 +22,39 @@ registerRecipe({
     {
       name: "结构化事件库",
       run: "python3 - <<PYEOF\n"
-        + "import json, pathlib, re, datetime\n"
+        + "import json, pathlib, re, datetime, hashlib\n"
         + "today = datetime.date.today()\n"
-        + "base = pathlib.Path(\"/Users/tmw/.openclaw/workspace/reports/opportunities\")\n"
-        + "md = base / f\"{today}__ai_personal_brand__opportunities.md\"\n"
+        + "base = pathlib.Path('/Users/tmw/.openclaw/workspace/reports/opportunities')\n"
+        + "md = base / f'{today}__ai_personal_brand__opportunities.md'\n"
         + "if not md.exists():\n"
         + "    raise SystemExit(1)\n"
         + "text = md.read_text()\n"
         + "events = []\n"
-        + "for m in re.finditer(r\"##\\s*(.+?)\\n(.*?)(?=\\n##\\s*|\\Z)\", text, re.S):\n"
+        + "for m in re.finditer(r'##\\s*(.+?)\\n(.*?)(?=\\n##\\s*|\\Z)', text, re.S):\n"
         + "    title, body = m.group(1).strip(), m.group(2).strip()\n"
         + "    if not title:\n"
         + "        continue\n"
-        + "    events.append({\"id\": f\"{today}_{len(events)+1}\", \"date\": str(today), \"theme\": \"ai_personal_brand\", \"title\": title, \"source_url\": \"\", \"summary\": body[:200], \"buyer\": \"\", \"offer\": \"\", \"monetization\": \"\", \"next_validation\": \"\"})\n"
+        + "    events.append({'id': f'{today}_{hashlib.sha256(title.encode()).hexdigest()[:8]}', 'date': str(today), 'theme': 'ai_personal_brand', 'title': title, 'source_url': '', 'summary': body[:200], 'buyer': '', 'offer': '', 'monetization': '', 'next_validation': ''})\n"
         + "if not events:\n"
         + "    raise SystemExit(2)\n"
-        + "daily = base / f\"events_{today}.jsonl\"\n"
-        + "master = base / \"events_master.jsonl\"\n"
-        + "with daily.open(\"w\") as f:\n"
+        + "daily = base / f'events_{today}.jsonl'\n"
+        + "master = base / 'events_master.jsonl'\n"
+        + "existing = set()\n"
+        + "if master.exists():\n"
+        + "    for line in master.read_text().splitlines():\n"
+        + "        try:\n"
+        + "            existing.add(json.loads(line).get('id'))\n"
+        + "        except Exception:\n"
+        + "            pass\n"
+        + "new_events = [e for e in events if e['id'] not in existing]\n"
+        + "with daily.open('w') as f:\n"
         + "    for e in events:\n"
-        + "        f.write(json.dumps(e, ensure_ascii=False) + \"\\n\")\n"
-        + "with master.open(\"a\") as f:\n"
-        + "    for e in events:\n"
-        + "        f.write(json.dumps(e, ensure_ascii=False) + \"\\n\")\n"
-        + "print(f\"daily={daily} events={len(events)}\")\n"
+        + "        f.write(json.dumps(e, ensure_ascii=False) + '\\n')\n"
+        + "if new_events:\n"
+        + "    with master.open('a') as f:\n"
+        + "        for e in new_events:\n"
+        + "            f.write(json.dumps(e, ensure_ascii=False) + '\\n')\n"
+        + "print(f'daily={daily} events={len(events)} new_to_master={len(new_events)}')\n"
         + "PYEOF",
     },
   ],
