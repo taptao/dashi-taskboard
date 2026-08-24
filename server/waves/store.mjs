@@ -825,7 +825,7 @@ export class WaveStore {
       const taskId = this.createTaskRecord({
         projectId: stream.project_id,
         title: taskTitle,
-        description: description ?? null,
+        description: description ?? "",
         status: "todo",
         priority: "none",
         labels: [],
