@@ -534,7 +534,7 @@ export class WaveStore {
       if (run.status !== "running") throw waveError("RUN_ALREADY_FINISHED", `Wave Run '${runId}' is ${run.status}`);
       const wave = this.database.prepare("SELECT * FROM task_waves WHERE id = ?").get(run.wave_id);
       const task = this.database.prepare("SELECT * FROM tasks WHERE id = ?").get(wave.task_id);
-      const outcome = resolveRunOutcome(decision, task.status);
+      const outcome = resolveRunOutcome(decision, task.status, parsed(wave.cadence_json));
       this.database.prepare(`
         UPDATE wave_runs
         SET status = 'succeeded', decision = ?, review_status = ?, summary = ?,

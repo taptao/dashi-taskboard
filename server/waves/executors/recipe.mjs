@@ -4,10 +4,10 @@ import { signalProcessTree } from "../../../shared/process-tree.mjs";
 const OUTPUT_SNIPPET_LENGTH = 4_000;
 const DEFAULT_STEP_TIMEOUT_MS = 300_000;
 
-function runStep(step, { timeoutMs, signal }) {
+function runStep(step, { timeoutMs, signal, cwd = null }) {
   return new Promise((resolve, reject) => {
     const child = spawn("/bin/sh", ["-c", step.run], {
-      cwd: step.cwd ?? null,
+      cwd: step.cwd ?? cwd,
       env: process.env,
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
@@ -80,7 +80,11 @@ export class RecipeExecutor {
       );
       const results = [];
       for (const step of recipe.steps) {
-        results.push(await runStep(step, { timeoutMs: stepTimeoutMs, signal: controller.signal }));
+        results.push(await runStep(step, {
+          timeoutMs: stepTimeoutMs,
+          signal: controller.signal,
+          cwd: recipe.cwd ?? null,
+        }));
       }
       return {
         decision: "complete_wave",

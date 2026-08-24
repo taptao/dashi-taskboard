@@ -198,7 +198,7 @@ export function normalizeWavePolicy(value = {}) {
   };
 }
 
-export function resolveRunOutcome(decision, taskStatus) {
+export function resolveRunOutcome(decision, taskStatus, cadence = null) {
   if (!WAVE_DECISIONS.includes(decision)) throw new Error(`Unknown Wave decision '${decision}'`);
   if (decision === "promote_task" && taskStatus !== "backlog") {
     throw new Error("promote_task requires a backlog Task");
@@ -210,7 +210,12 @@ export function resolveRunOutcome(decision, taskStatus) {
     return { waveStatus: "ready", reviewStatus: "not_required", taskStatus: null };
   }
   if (decision === "complete_wave") {
-    return { waveStatus: "completed", reviewStatus: "not_required", taskStatus: null };
+    const repeatable = cadence !== null && cadence.type !== "manual";
+    return {
+      waveStatus: repeatable ? "ready" : "completed",
+      reviewStatus: "not_required",
+      taskStatus: null,
+    };
   }
   return { waveStatus: "waiting_review", reviewStatus: "pending", taskStatus: null };
 }
