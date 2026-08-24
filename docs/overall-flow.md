@@ -1,7 +1,30 @@
 # 咖啡 × Wave 整体流程总览
 
-更新时间:2026-08-23。本文把 Wave 核心、咖啡素材闭环、小程序消费、
+更新时间:2026-08-24。本文把 Wave 核心、咖啡素材闭环、小程序消费、
 执行闭环与旧机制退出串成一条完整的业务主线,说明各部件如何配合。
+
+## 0. Wave 插件体系(2026-08-24 扩展)
+
+Wave 按"能力接缝 + 插件注册"分层,policy 为声明式配置,各维度独立可插拔:
+
+| 维度 | 配置(policy) | 插件 | 说明 |
+| --- | --- | --- | --- |
+| 调度 | `cadence` | `server/waves/cadence.mjs` | manual / interval(5-60 分) / cron 表达式(本地时区) |
+| 数据源 | `provider[]`(可多源) | `input-providers/*` | manual / rss / tavily / ref(引用注册源) |
+| 命名源 | `provider:{type:"ref",id}` | `sources/`(JSON 注册表) | 多波共享同一源配置;API `GET/POST/DELETE /api/wave-sources` |
+| 执行器 | `executor` | `executors/*` | local / codex-research / codex-task / coffee-review / deepseek(直连 API) / recipe(命令链) |
+| 配方 | `executor:{type:"recipe",recipeId}` | `recipes/`(注册表) | 命令链模板:money-radar(远端 OpenClaw 固化版)、local-demo;API `GET /api/recipes` |
+| 落盘 | `output` | `outputs/*` | file + jsonl:每次 run 的 artifact 追加写;写失败 = run 失败(可重试,幂等) |
+| 外部系统 | — | `extensions/` | coffee-catalog(素材/候选/决定回写) |
+
+UI(任务详情 Wave 区域):创建表单可选全部执行器、数据源列表(动态增删)、
+cron/interval/手动节奏、落盘路径;详情展示数据源标签、输入材料列表、
+Run/Artifact 历史;控制含推进/暂停/恢复/批准/拒绝;任务卡片显示 Wave 状态徽标。
+
+模型侧:DeepSeek 直连(`executor.type=deepseek`)复用 zcode 配置
+(`~/.zcode/v2/config.json` 的 openai-compatible provider),支持 research 与
+coffee-review 两类波;输出经 JSON 提取容错 + `reasoning_effort`(默认 low)。
+
 
 ## 1. 系统组成
 
@@ -93,7 +116,7 @@ backlog 任务
 | 运行成功(review_task) | in_progress | waiting_review |
 | 人工批准 | in_review | completed |
 | 人工拒绝 | 回 todo | ready |
-| 失败/超时/契约不符 | 回 todo | ready + 退避 |
+| 失败/超时/契约不符/落盘失败 | 回 todo | ready + 退避 |
 | 无输入等非待审结果 | 回 todo | ready |
 | 重启中断 | 回 todo | ready(只补跑一次) |
 | 任务非 todo 时运行 | 不变 | TASK_NOT_CLAIMABLE(400) |
@@ -104,8 +127,13 @@ backlog 任务
 | --- | --- | --- | --- |
 | Coffee Catalog(Mac) | /Users/tmw/study/coffee-catalog | 8002 | uvicorn api.main:app |
 | Coffee Catalog(远端) | /root/study/coffee-catalog | 8002 | systemd coffee_catalog_api |
-| Taskboard | 任意工作树 | 自由 | node server/index.mjs + COFFEE_CATALOG_BASE_URL |
+| Taskboard | 任意工作树 | 自由 | `npm run codex:shared`(共享 Codex 窗口 + 注入 + server) |
 | 小程序 | /Users/tmw/study/coffee-brew-log | — | 微信开发者工具(本地 127.0.0.1:8002) |
+
+Taskboard 实例配置持久化在 `~/.codex-taskboard.env`(0600,由
+`scripts/start-shared-codex-cdp.sh` 自动加载):
+`CODEX_TASKBOARD_INSTANCE_TOKEN/SECRET`、`COFFEE_CATALOG_BASE_URL`、
+`TAVILY_API_KEY`(tavily 数据源必需);`DEEPSEEK_API_KEY` 可选覆盖 zcode 配置。
 
 数据同步:Mac 与远端 catalog-data 变更后 rsync;域名切换经 frp 配置,
 详见 `docs/coffee-openclaw-exit-runbook.md`。

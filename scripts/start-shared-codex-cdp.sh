@@ -20,6 +20,18 @@ EOF
 fi
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# Load optional local secrets/overrides (e.g. TAVILY_API_KEY, DEEPSEEK_API_KEY,
+# COFFEE_CATALOG_BASE_URL, CODEX_TASKBOARD_INSTANCE_TOKEN) from
+# ~/.codex-taskboard.env so the chain can restart with a plain `npm run codex:shared`.
+LOCAL_ENV="${CODEX_TASKBOARD_LOCAL_ENV:-${HOME}/.codex-taskboard.env}"
+if [ -f "$LOCAL_ENV" ]; then
+  set -a
+  # shellcheck disable=SC1090
+  . "$LOCAL_ENV"
+  set +a
+fi
+
 PORT="${CODEX_CDP_PORT:-9333}"
 APP_BIN="${CODEX_APP_BIN:-/Applications/ChatGPT.app/Contents/MacOS/ChatGPT}"
 PROFILE_DIR="${CODEX_SHARED_PROFILE:-${HOME}/Library/Application Support/Codex Taskboard/shared-cdp-profile}"
