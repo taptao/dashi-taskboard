@@ -1,7 +1,7 @@
 # 咖啡 × Wave 整体流程总览
 
-更新时间:2026-08-24。本文把 Wave 核心、咖啡素材闭环、小程序消费、
-执行闭环与旧机制退出串成一条完整的业务主线,说明各部件如何配合。
+更新时间:2026-08-25。本文把 Wave 核心、波次工作台(长期主题流)、咖啡素材闭环、
+小程序消费、执行闭环与旧机制退出串成一条完整的业务主线,说明各部件如何配合。
 
 ## 0. Wave 插件体系(2026-08-24 扩展)
 
@@ -24,6 +24,55 @@ Run/Artifact 历史;控制含推进/暂停/恢复/批准/拒绝;任务卡片显�
 模型侧:DeepSeek 直连(`executor.type=deepseek`)复用 zcode 配置
 (`~/.zcode/v2/config.json` 的 openai-compatible provider),支持 research 与
 coffee-review 两类波;输出经 JSON 提取容错 + `reasoning_effort`(默认 low)。
+
+## 0.5 波次工作台(长期主题流,2026-08-25 验证)
+
+波次工作台把"线索 → 五阶段产物 → 人工批准 → 原生任务"收敛为一条流:
+
+```text
+Project Waves tab → Stream API → WaveService
+  → DeepSeek Harness Worker(受限 6 工具,每 Run 一个子进程)
+  → wave_finish → staged Artifact 事务(原子晋升)
+  → 人工 Gate(approve/reject)→ 原生 Task(事务内创建)
+```
+
+操作路径(已用真实两波验证,含跨波链接):
+
+1. 项目 "波次" 标签 → 创建长期主题流(title + objective)或选择已有流。
+2. "添加材料" 持续收录线索(manual provider)。
+3. "运行一波" → `POST /api/wave-streams/:id/actions/run` → WaveService 认领
+   controller wave(kind=stream,executor=deepseek-harness)。
+4. WaveService 签发短时 Run Token,spawn `dsh-jsonrpc-agent` 子进程
+   (DSH_CORDIS_CONFIG = `integrations/deepseek-harness/worker.cordis.yml`),
+   经 JSON-RPC 下发目标与阶段契约;Worker 只有六个 `wave_*` 工具,全部回写
+   本机 internal Wave Run API(Bearer Token)。
+5. Worker 按 sources → signals → insights → ideas → tasks 五阶段收敛,
+   产出候选产物与链接,最后 `wave_finish`(request_gate / continue /
+   no_change / complete_wave)。
+6. `finishStreamRun` 单事务:候选原子晋升为 wave_artifacts(client_key 持久化,
+   content_hash 去重)、链接按 key 解析(支持跨波引用先前波产物)、
+   requiresGate 候选生成 pending wave_gates;Run 成功 + wave 状态更新。
+7. 界面/API 批准 Gate → 事务内创建原生 Task(todo),idea 产物 promoted,
+   tasks 阶段生成 task_reference 产物 + creates_task 链接;全部 Gate 处理完
+   controller 回 ready,可跑下一波。
+
+本地 Harness 环境(未打包发布支持):
+
+| 项 | 值 |
+| --- | --- |
+| 服务器环境 | `DEEPSEEK_HARNESS_ROOT`(deepseek-harness 仓库路径) |
+| Harness 运行时 | `$DEEPSEEK_HARNESS_ROOT/packages/examples/jsonrpc-demo/lib/bin.js` |
+| Worker 插件 | `integrations/deepseek-harness/worker.js`(6 个 wave_* 工具) |
+| Worker 组合 | `integrations/deepseek-harness/worker.cordis.yml`(禁用 workspace 上下文/skills/bash/jobs) |
+| 会话目录 | `WAVE_HARNESS_SESSION_ROOT`(默认数据目录下 `wave-harness-sessions`) |
+| 回调用地址 | 本机 `http://127.0.0.1:<port>`(internal API) |
+| 模型 | `DSH_MODEL`(默认 deepseek-v4-flash),密钥同 `DEEPSEEK_API_KEY`/zcode 配置 |
+| 未配置时 | Run 以 `HARNESS_UNAVAILABLE` 失败,绝不静默回退直连 API |
+
+UI:波次标签下五阶段板(来源 → 信号 → 洞察 → Idea → Task,显示活跃数与
+所选波增量)、波次时间轴(当前状态 + 各 Wave,可选中、可对比上一波)、
+检查器(Run 详情/阶段变化/产物/Gate 批准与拒绝 → 打开任务)。
+手工复验:`TASKBOARD_URL=... PROJECT_ID=... node scripts/verify-wave-workspace-path.mjs`。
 
 
 ## 1. 系统组成
@@ -141,6 +190,7 @@ Taskboard 实例配置持久化在 `~/.codex-taskboard.env`(0600,由
 ## 6. 文档索引
 
 - Wave 设计/计划:`docs/superpowers/specs/2026-08-22-wave-taskboard-integration-design.md`
+- 波次工作台纵向切片计划:`docs/superpowers/plans/2026-08-25-wave-workspace-harness-vertical-slice.md`
 - 执行闭环手册:`docs/wave-execution-loop.md`
 - 咖啡目录运行手册:`docs/coffee-catalog-local-runbook.md`
 - 素材入口:`docs/coffee-material-ingress.md`
