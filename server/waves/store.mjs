@@ -34,6 +34,7 @@ function waveFromRow(row) {
   return {
     id: row.id,
     taskId: row.task_id,
+    streamId: row.stream_id,
     kind: row.kind,
     objective: row.objective,
     status: row.status,
@@ -45,6 +46,52 @@ function waveFromRow(row) {
     version: row.version,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+  };
+}
+
+function streamFromRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    title: row.title,
+    objective: row.objective,
+    status: row.status,
+    version: row.version,
+    controllerId: row.controller_id ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function gateFromRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    streamId: row.stream_id,
+    waveId: row.wave_id,
+    runId: row.run_id,
+    artifactId: row.artifact_id,
+    artifactTitle: row.artifact_title ?? null,
+    artifactKind: row.artifact_kind ?? null,
+    status: row.status,
+    decisionNote: row.decision_note,
+    taskId: row.task_id,
+    decidedAt: row.decided_at,
+    decidedBy: row.decided_by,
+    createdAt: row.created_at,
+  };
+}
+
+function linkFromRow(row) {
+  return {
+    id: row.id,
+    waveId: row.wave_id,
+    runId: row.run_id,
+    fromArtifactId: row.from_artifact_id,
+    toArtifactId: row.to_artifact_id,
+    relation: row.relation,
+    createdAt: row.created_at,
   };
 }
 
@@ -77,6 +124,9 @@ function artifactFromRow(row) {
     waveId: row.wave_id,
     runId: row.run_id,
     kind: row.kind,
+    stage: row.stage ?? null,
+    title: row.title ?? null,
+    state: row.state ?? "active",
     content: parsed(row.content_json),
     externalUrl: row.external_url,
     contentHash: row.content_hash,
@@ -199,9 +249,51 @@ export class WaveStore {
       CREATE INDEX IF NOT EXISTS wave_runs_wave_started ON wave_runs(wave_id, started_at);
       CREATE INDEX IF NOT EXISTS wave_artifacts_wave_created ON wave_artifacts(wave_id, created_at);
       CREATE INDEX IF NOT EXISTS wave_ingress_items_wave_created ON wave_ingress_items(wave_id, created_at);
+
+      CREATE TABLE IF NOT EXISTS wave_streams (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        title TEXT NOT NULL,
+        objective TEXT NOT NULL,
+        status TEXT NOT NULL CHECK (status IN ('active','paused','archived')),
+        version INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS wave_artifact_links (
+        id TEXT PRIMARY KEY,
+        wave_id TEXT NOT NULL REFERENCES task_waves(id) ON DELETE CASCADE,
+        run_id TEXT NOT NULL REFERENCES wave_runs(id) ON DELETE CASCADE,
+        from_artifact_id TEXT NOT NULL REFERENCES wave_artifacts(id) ON DELETE CASCADE,
+        to_artifact_id TEXT NOT NULL REFERENCES wave_artifacts(id) ON DELETE CASCADE,
+        relation TEXT NOT NULL CHECK (relation IN (
+          'derived_from','supports','contradicts','merges','splits_into',
+          'supersedes','promotes_to','creates_task'
+        )),
+        created_at TEXT NOT NULL,
+        UNIQUE(run_id, from_artifact_id, to_artifact_id, relation)
+      );
+
+      CREATE TABLE IF NOT EXISTS wave_gates (
+        id TEXT PRIMARY KEY,
+        stream_id TEXT NOT NULL REFERENCES wave_streams(id) ON DELETE CASCADE,
+        wave_id TEXT NOT NULL REFERENCES task_waves(id) ON DELETE CASCADE,
+        run_id TEXT NOT NULL REFERENCES wave_runs(id) ON DELETE CASCADE,
+        artifact_id TEXT NOT NULL REFERENCES wave_artifacts(id) ON DELETE CASCADE,
+        status TEXT NOT NULL CHECK (status IN ('pending','approved','rejected')),
+        decision_note TEXT,
+        task_id TEXT REFERENCES tasks(id) ON DELETE SET NULL,
+        decided_at TEXT,
+        decided_by TEXT,
+        created_at TEXT NOT NULL,
+        UNIQUE(run_id, artifact_id)
+      );
     `);
     this.#migrateWaveKinds();
     this.#migrateArtifactKinds();
+    this.#migrateStreamOwnership();
+    this.#migrateStagedArtifacts();
   }
 
   #tableSql(name) {
@@ -295,6 +387,102 @@ export class WaveStore {
     }
   }
 
+  #migrateStreamOwnership() {
+    if (this.#tableSql("task_waves").includes("stream_id")) return;
+    this.database.exec("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE");
+    try {
+      this.database.exec(`
+        CREATE TABLE task_waves_stream_migration (
+          id TEXT PRIMARY KEY,
+          task_id TEXT REFERENCES tasks(id) ON DELETE CASCADE,
+          stream_id TEXT REFERENCES wave_streams(id) ON DELETE CASCADE,
+          kind TEXT NOT NULL CHECK (kind IN ('research','execution','monitor','coffee-review','stream')),
+          objective TEXT NOT NULL,
+          status TEXT NOT NULL CHECK (status IN (
+            'draft','ready','running','waiting_review','blocked','paused','completed','canceled'
+          )),
+          cadence_json TEXT NOT NULL,
+          policy_json TEXT NOT NULL,
+          cursor_json TEXT,
+          next_run_at TEXT,
+          failure_count INTEGER NOT NULL DEFAULT 0 CHECK (failure_count >= 0),
+          version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL,
+          CHECK ((task_id IS NOT NULL) <> (stream_id IS NOT NULL))
+        );
+        INSERT INTO task_waves_stream_migration (
+          id, task_id, stream_id, kind, objective, status, cadence_json, policy_json,
+          cursor_json, next_run_at, failure_count, version, created_at, updated_at
+        )
+        SELECT
+          id, task_id, NULL, kind, objective, status, cadence_json, policy_json,
+          cursor_json, next_run_at, failure_count, version, created_at, updated_at
+        FROM task_waves;
+        DROP TABLE task_waves;
+        ALTER TABLE task_waves_stream_migration RENAME TO task_waves;
+        CREATE UNIQUE INDEX task_waves_one_owner
+          ON task_waves(task_id)
+          WHERE status IN ('ready','running','waiting_review','blocked','paused');
+        CREATE UNIQUE INDEX task_waves_one_stream_owner
+          ON task_waves(stream_id)
+          WHERE status IN ('ready','running','waiting_review','blocked','paused');
+        CREATE INDEX task_waves_next_run_status ON task_waves(next_run_at, status);
+      `);
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    } finally {
+      this.database.exec("PRAGMA foreign_keys = ON");
+    }
+  }
+
+  #migrateStagedArtifacts() {
+    if (this.#tableSql("wave_artifacts").includes("state")) return;
+    this.database.exec("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE");
+    try {
+      this.database.exec(`
+        CREATE TABLE wave_artifacts_stage_migration (
+          id TEXT PRIMARY KEY,
+          wave_id TEXT NOT NULL REFERENCES task_waves(id) ON DELETE CASCADE,
+          run_id TEXT NOT NULL REFERENCES wave_runs(id) ON DELETE CASCADE,
+          kind TEXT NOT NULL CHECK (kind IN (
+            'source','evidence','digest','proposal','deliverable','policy_change',
+            'coffee-review-candidate','coffee-decision',
+            'signal','insight','idea','task_reference'
+          )),
+          content_json TEXT NOT NULL,
+          external_url TEXT,
+          content_hash TEXT NOT NULL,
+          stage TEXT CHECK (stage IS NULL OR stage IN ('sources','signals','insights','ideas','tasks')),
+          title TEXT,
+          state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active','superseded','rejected','promoted')),
+          created_at TEXT NOT NULL
+        );
+        INSERT INTO wave_artifacts_stage_migration (
+          id, wave_id, run_id, kind, content_json, external_url, content_hash,
+          stage, title, state, created_at
+        )
+        SELECT
+          id, wave_id, run_id, kind, content_json, external_url, content_hash,
+          NULL, NULL, 'active', created_at
+        FROM wave_artifacts;
+        DROP TABLE wave_artifacts;
+        ALTER TABLE wave_artifacts_stage_migration RENAME TO wave_artifacts;
+        CREATE UNIQUE INDEX wave_artifacts_content_once
+          ON wave_artifacts(wave_id, kind, content_hash);
+        CREATE INDEX wave_artifacts_wave_created ON wave_artifacts(wave_id, created_at);
+      `);
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    } finally {
+      this.database.exec("PRAGMA foreign_keys = ON");
+    }
+  }
+
   createWave({ taskId, kind, objective, status, cadence, policy, actor }) {
     requireStatus(kind, WAVE_KINDS, "Wave kind");
     requireStatus(status, WAVE_STATUSES, "Wave status");
@@ -362,6 +550,131 @@ export class WaveStore {
     return this.database.prepare(`
       SELECT * FROM task_waves WHERE task_id = ? ORDER BY created_at DESC, id DESC
     `).all(taskId).map(waveFromRow);
+  }
+
+  #insertStreamController(streamId, objective, cadence, policy, timestamp) {
+    const id = randomUUID();
+    this.database.prepare(`
+      INSERT INTO task_waves (
+        id, task_id, stream_id, kind, objective, status, cadence_json, policy_json,
+        cursor_json, next_run_at, failure_count, version, created_at, updated_at
+      ) VALUES (?, NULL, ?, 'stream', ?, 'ready', ?, ?, NULL, NULL, 0, 1, ?, ?)
+    `).run(id, streamId, objective, json(cadence), json(policy), timestamp, timestamp);
+    return id;
+  }
+
+  createStream({ projectId, title, objective }) {
+    if (typeof title !== "string" || !title.trim()) throw new Error("Stream title is required");
+    if (typeof objective !== "string" || !objective.trim()) throw new Error("Stream objective is required");
+    const timestamp = now();
+    this.database.exec("BEGIN IMMEDIATE");
+    let streamId;
+    try {
+      const project = this.database.prepare("SELECT id FROM projects WHERE id = ?").get(projectId);
+      if (!project) throw waveError("PROJECT_NOT_FOUND", `Project '${projectId}' does not exist`);
+      streamId = randomUUID();
+      this.database.prepare(`
+        INSERT INTO wave_streams (
+          id, project_id, title, objective, status, version, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 'active', 1, ?, ?)
+      `).run(streamId, projectId, title.trim(), objective.trim(), timestamp, timestamp);
+      this.#insertStreamController(
+        streamId,
+        objective.trim(),
+        normalizeCadence({ type: "manual" }),
+        normalizeWavePolicy({
+          provider: { type: "manual" },
+          executor: { type: "deepseek-harness" },
+        }),
+        timestamp,
+      );
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+    return this.getStream(streamId);
+  }
+
+  createStreamWave({ streamId, objective, cadence, policy }) {
+    const stream = this.getStream(streamId);
+    if (!stream) throw waveError("STREAM_NOT_FOUND", `Wave Stream '${streamId}' does not exist`);
+    const timestamp = now();
+    this.database.exec("BEGIN IMMEDIATE");
+    let waveId;
+    try {
+      waveId = this.#insertStreamController(
+        streamId,
+        objective.trim(),
+        normalizeCadence(cadence),
+        normalizeWavePolicy(policy),
+        timestamp,
+      );
+      this.database.prepare(`
+        UPDATE wave_streams SET version = version + 1, updated_at = ? WHERE id = ?
+      `).run(timestamp, streamId);
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+    return this.getWave(waveId);
+  }
+
+  getStream(streamId) {
+    return streamFromRow(this.database.prepare(`
+      SELECT wave_streams.*, task_waves.id AS controller_id
+      FROM wave_streams
+      LEFT JOIN task_waves ON task_waves.stream_id = wave_streams.id
+      WHERE wave_streams.id = ?
+    `).get(streamId));
+  }
+
+  listProjectStreams(projectId) {
+    return this.database.prepare(`
+      SELECT wave_streams.*, task_waves.id AS controller_id
+      FROM wave_streams
+      LEFT JOIN task_waves ON task_waves.stream_id = wave_streams.id
+      WHERE wave_streams.project_id = ? AND wave_streams.status != 'archived'
+      ORDER BY wave_streams.created_at DESC, wave_streams.id DESC
+    `).all(projectId).map(streamFromRow);
+  }
+
+  listStreamArtifacts(streamId) {
+    return this.database.prepare(`
+      SELECT wave_artifacts.* FROM wave_artifacts
+      JOIN task_waves ON task_waves.id = wave_artifacts.wave_id
+      WHERE task_waves.stream_id = ?
+      ORDER BY wave_artifacts.created_at DESC, wave_artifacts.id DESC
+    `).all(streamId).map(artifactFromRow);
+  }
+
+  listStreamRuns(streamId) {
+    return this.database.prepare(`
+      SELECT wave_runs.* FROM wave_runs
+      JOIN task_waves ON task_waves.id = wave_runs.wave_id
+      WHERE task_waves.stream_id = ?
+      ORDER BY wave_runs.started_at DESC, wave_runs.id DESC
+    `).all(streamId).map(runFromRow);
+  }
+
+  listArtifactLinksForRuns(runIds) {
+    if (runIds.length === 0) return [];
+    const placeholders = runIds.map(() => "?").join(", ");
+    return this.database.prepare(`
+      SELECT * FROM wave_artifact_links WHERE run_id IN (${placeholders})
+      ORDER BY created_at, id
+    `).all(...runIds).map(linkFromRow);
+  }
+
+  listStreamGates(streamId) {
+    return this.database.prepare(`
+      SELECT wave_gates.*, wave_artifacts.title AS artifact_title, wave_artifacts.kind AS artifact_kind
+      FROM wave_gates
+      JOIN wave_artifacts ON wave_artifacts.id = wave_gates.artifact_id
+      WHERE wave_gates.stream_id = ?
+      ORDER BY wave_gates.created_at DESC, wave_gates.id DESC
+    `).all(streamId).map(gateFromRow);
   }
 
   listRuns(waveId) {

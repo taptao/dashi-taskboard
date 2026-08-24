@@ -44,6 +44,7 @@ import { RecipeExecutor } from "./waves/executors/recipe.mjs";
 import { getRecipe, listRecipes, registerRecipe } from "./waves/recipes/registry.mjs";
 import "./waves/recipes/builtin.mjs";
 import { WaveSourceStore } from "./waves/sources/store.mjs";
+import { WaveStreamsService } from "./waves/streams.mjs";
 import { registerWaveExtension } from "./waves/extensions/registry.mjs";
 import { executeLocal } from "./waves/executors/local.mjs";
 
@@ -377,6 +378,15 @@ function parseVersion(value) {
   return value;
 }
 
+function parseStreamCreate(body) {
+  assertPlainObject(body);
+  assertAllowedKeys(body, new Set(["title", "objective"]));
+  return {
+    title: stringField(body.title, "title", { required: true, maxLength: 240 }),
+    objective: stringField(body.objective, "objective", { required: true, maxLength: 10_000 }),
+  };
+}
+
 function parseWaveCreate(body) {
   assertPlainObject(body);
   assertAllowedKeys(body, new Set(["kind", "objective", "cadence", "policy"]));
@@ -491,7 +501,7 @@ function asCoffeeReviewApiError(error, fallback) {
 function asWaveApiError(error) {
   if (error instanceof ApiError) return error;
   const code = error?.code;
-  if (["TASK_NOT_FOUND", "WAVE_NOT_FOUND", "RUN_NOT_FOUND"].includes(code)) {
+  if (["TASK_NOT_FOUND", "WAVE_NOT_FOUND", "RUN_NOT_FOUND", "STREAM_NOT_FOUND"].includes(code)) {
     return new ApiError(404, code, error.message);
   }
   if (["VERSION_CONFLICT", "WAVE_VERSION_CONFLICT", "WAVE_ALREADY_REVIEWED"].includes(code)
@@ -1792,6 +1802,13 @@ export function createTaskboardServer(options = {}) {
     });
   }
   const scheduler = new WaveScheduler({ service: waves, now });
+  const waveStreams = new WaveStreamsService({
+    database,
+    store: database.waves,
+    waves,
+    emit: (type, payload) => events.emit(type, payload),
+    now,
+  });
   let clientStorageWrite = Promise.resolve();
 
   async function readClientStorage() {
@@ -2164,7 +2181,10 @@ export function createTaskboardServer(options = {}) {
         assertLoopbackRequest(request);
       }
       const isWaveRoute = pathname.startsWith("/api/waves/")
-        || /^\/api\/tasks\/[^/]+\/waves$/.test(pathname);
+        || /^\/api\/tasks\/[^/]+\/waves$/.test(pathname)
+        || /^\/api\/projects\/[^/]+\/wave-streams$/.test(pathname)
+        || pathname.startsWith("/api/wave-streams/")
+        || pathname.startsWith("/api/internal/wave-runs/");
       const isWaveSourceRoute = pathname === "/api/recipes"
         || pathname === "/api/wave-sources"
         || /^\/api\/wave-sources\/[^/]+$/.test(pathname);
@@ -2716,6 +2736,45 @@ export function createTaskboardServer(options = {}) {
         if (request.method !== "DELETE") return methodNotAllowed(response, ["DELETE"]);
         const sourceId = decodeRouteSegment(waveSourceRoute[1], "Wave source id");
         return sendJson(response, 200, { deleted: await waveSources.remove(sourceId) });
+      }
+
+      const projectStreamsRoute = pathname.match(/^\/api\/projects\/([^/]+)\/wave-streams$/);
+      if (projectStreamsRoute) {
+        try {
+          assertNoQuery(url.searchParams, "Project Wave Stream routes");
+          const projectId = decodeRouteSegment(projectStreamsRoute[1], "Project id");
+          const project = database.getProject(projectId);
+          if (!project) throw new ApiError(404, "PROJECT_NOT_FOUND", `Project '${projectId}' does not exist`);
+          if (request.method === "GET") {
+            return sendJson(response, 200, { streams: waveStreams.listProjectStreams(projectId) });
+          }
+          if (request.method === "POST") {
+            return sendJson(response, 201, {
+              stream: waveStreams.createStream({
+                projectId,
+                ...parseStreamCreate(await readJson(request)),
+              }),
+            });
+          }
+          return methodNotAllowed(response, ["GET", "POST"]);
+        } catch (error) {
+          throw asWaveApiError(error);
+        }
+      }
+
+      const streamViewRoute = pathname.match(/^\/api\/wave-streams\/([^/]+)\/view$/);
+      if (streamViewRoute) {
+        try {
+          if (request.method !== "GET") return methodNotAllowed(response, ["GET"]);
+          const streamId = decodeRouteSegment(streamViewRoute[1], "Stream id");
+          const waveRunId = url.searchParams.get("waveRunId");
+          const compareRunId = url.searchParams.get("compareRunId");
+          return sendJson(response, 200, {
+            view: waveStreams.getStreamView(streamId, { waveRunId, compareRunId }),
+          });
+        } catch (error) {
+          throw asWaveApiError(error);
+        }
       }
 
 

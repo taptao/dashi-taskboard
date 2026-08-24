@@ -1,9 +1,12 @@
 import { isValidCronExpression } from "./cadence.mjs";
 
-export const WAVE_KINDS = ["research", "execution", "monitor", "coffee-review"];
+export const STREAM_STAGES = ["sources", "signals", "insights", "ideas", "tasks"];
+
+export const WAVE_KINDS = ["research", "execution", "monitor", "coffee-review", "stream"];
 export const WAVE_ARTIFACT_KINDS = [
   "source", "evidence", "digest", "proposal", "deliverable", "policy_change",
   "coffee-review-candidate", "coffee-decision",
+  "signal", "insight", "idea", "task_reference",
 ];
 export const WAVE_STATUSES = [
   "draft", "ready", "running", "waiting_review",
@@ -17,7 +20,7 @@ export const WAVE_RUN_STATUSES = [
 ];
 export const WAVE_DECISIONS = [
   "continue", "wait_user", "promote_task",
-  "review_task", "complete_wave", "no_change",
+  "review_task", "complete_wave", "no_change", "request_gate",
 ];
 export const WAVE_REVIEW_STATUSES = [
   "not_required", "pending", "approved", "rejected",
@@ -152,9 +155,9 @@ export function normalizeWavePolicy(value = {}) {
   const providers = rawProviders.map(normalizeProvider);
   rejectUnknownKeys(executor, ["type", "model", "reasoningEffort", "sandbox", "recipeId"], "policy.executor");
   const executorType = executor.type ?? POLICY_DEFAULTS.executor.type;
-  if (!["local", "codex-research", "coffee-review", "codex-task", "deepseek", "recipe"].includes(executorType)) {
+  if (!["local", "codex-research", "coffee-review", "codex-task", "deepseek", "recipe", "deepseek-harness"].includes(executorType)) {
     throw new Error(
-      "policy.executor.type must be 'local', 'codex-research', 'coffee-review', 'codex-task', 'deepseek' or 'recipe'",
+      "policy.executor.type must be 'local', 'codex-research', 'coffee-review', 'codex-task', 'deepseek', 'recipe' or 'deepseek-harness'",
     );
   }
   if (executorType === "recipe") {
@@ -216,6 +219,9 @@ export function resolveRunOutcome(decision, taskStatus, cadence = null) {
       reviewStatus: "not_required",
       taskStatus: null,
     };
+  }
+  if (decision === "request_gate") {
+    return { waveStatus: "waiting_review", reviewStatus: "pending", taskStatus: null };
   }
   return { waveStatus: "waiting_review", reviewStatus: "pending", taskStatus: null };
 }
