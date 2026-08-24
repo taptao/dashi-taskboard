@@ -69,7 +69,7 @@ function boundedPublicError(error) {
 export class WaveService {
   constructor({
     database, store, executors, emit = () => {}, now = () => new Date(),
-    leaseOwner = "taskboard", modelDefaults = {}, sources = null,
+    leaseOwner = "taskboard", modelDefaults = {}, sources = null, harnessRunApi = null,
   }) {
     this.database = database;
     this.store = store;
@@ -79,6 +79,7 @@ export class WaveService {
     this.leaseOwner = leaseOwner;
     this.modelDefaults = modelDefaults;
     this.sources = sources;
+    this.harnessRunApi = harnessRunApi;
     this.completions = new Map();
     this.activeExecutors = new Map();
     this.closed = false;
@@ -90,11 +91,22 @@ export class WaveService {
     return task;
   }
 
+  #ownerForWave(wave) {
+    if (wave.kind === "stream") {
+      const stream = this.store.getStream(wave.streamId);
+      if (!stream) throw waveError("STREAM_NOT_FOUND", `Stream '${wave.streamId}' does not exist`);
+      return { stream, projectId: stream.projectId };
+    }
+    const task = this.database.getTask(wave.taskId);
+    if (!task) throw waveError("TASK_NOT_FOUND", `Task '${wave.taskId}' does not exist`);
+    return { task, projectId: task.projectId };
+  }
+
   #emit(type, wave, run = undefined, artifact = undefined) {
-    const task = this.#taskForWave(wave);
+    const owner = this.#ownerForWave(wave);
     this.emit(type, {
-      projectId: task.projectId,
-      taskId: task.id,
+      projectId: owner.projectId,
+      ...(owner.stream ? { streamId: owner.stream.id } : { taskId: owner.task.id }),
       waveId: wave.id,
       ...(run ? { runId: run.id } : {}),
       ...(artifact ? { artifactId: artifact.id } : {}),
@@ -289,12 +301,22 @@ export class WaveService {
       run.resolvedConfig.limits.maxInputs,
     );
     const executor = this.executors[run.resolvedConfig.executor.type];
+    const stream = claimedWave.kind === "stream" ? this.#ownerForWave(claimedWave).stream : null;
+    const token = stream && this.harnessRunApi
+      ? this.harnessRunApi.issue(run.id, {
+        streamId: stream.id,
+        readableInputIds: items.map((item) => item.id),
+        readableArtifactIds: this.store.listArtifacts(claimedWave.id).map((artifact) => artifact.id),
+      })
+      : null;
     try {
       const execute = executorMethod(executor);
       this.activeExecutors.set(run.id, executor);
-      const task = this.#taskForWave(claimedWave);
-      const project = this.database.getProject(task.projectId);
-      if (!project) throw waveError("PROJECT_NOT_FOUND", `Project '${task.projectId}' does not exist`);
+      const task = stream ? null : this.#taskForWave(claimedWave);
+      const project = this.database.getProject(stream ? stream.projectId : task.projectId);
+      if (!project) {
+        throw waveError("PROJECT_NOT_FOUND", `Project '${stream ? stream.projectId : task.projectId}' does not exist`);
+      }
       const execution = Promise.resolve(execute({
         runId: run.id,
         task,
@@ -303,6 +325,7 @@ export class WaveService {
         items,
         previousArtifacts: this.store.listArtifacts(claimedWave.id),
         resolvedConfig: run.resolvedConfig,
+        ...(stream ? { stream, token } : {}),
       }));
       const timeout = new Promise((_, reject) => {
         const timer = setTimeout(() => {
@@ -316,20 +339,28 @@ export class WaveService {
       });
       const outcome = await Promise.race([execution, timeout]);
       const cursor = items.length === 0 ? run.inputCursor : { sequence: items.at(-1).sequence };
-      const artifacts = (outcome.artifacts ?? []).map((artifact) => ({
-        ...artifact,
-        contentHash: artifactHash(artifact.content),
-      }));
-      const finished = this.store.finishRun({
-        runId: run.id,
-        decision: outcome.decision,
-        summary: outcome.summary,
-        artifacts,
-        cursor,
-        nextRunAt: cadenceNextRunAt(claimedWave.cadence, isoNow(this.now)),
-      });
+      const finished = stream
+        ? this.store.finishStreamRun({
+          runId: run.id,
+          decision: outcome.decision,
+          summary: outcome.summary,
+          cursor,
+          nextRunAt: cadenceNextRunAt(claimedWave.cadence, isoNow(this.now)),
+        })
+        : this.store.finishRun({
+          runId: run.id,
+          decision: outcome.decision,
+          summary: outcome.summary,
+          artifacts: (outcome.artifacts ?? []).map((artifact) => ({
+            ...artifact,
+            contentHash: artifactHash(artifact.content),
+          })),
+          cursor,
+          nextRunAt: cadenceNextRunAt(claimedWave.cadence, isoNow(this.now)),
+        });
+      this.harnessRunApi?.revoke(run.id);
       const output = claimedWave.policy.output ?? null;
-      if (output) {
+      if (output && !stream) {
         await writeWaveOutput({
           output,
           wave: claimedWave,
@@ -345,6 +376,7 @@ export class WaveService {
       }
       return finished;
     } catch (error) {
+      this.harnessRunApi?.revoke(run.id);
       const failureCount = claimedWave.failureCount + 1;
       const backoff = Math.min(5 * 60_000 * (2 ** (failureCount - 1)), 6 * 60 * 60_000);
       const failed = this.store.failRun({
@@ -457,5 +489,6 @@ export class WaveService {
     await Promise.allSettled(executors.map(async (executor) => {
       if (typeof executor?.close === "function") await executor.close();
     }));
+    this.harnessRunApi?.close();
   }
 }

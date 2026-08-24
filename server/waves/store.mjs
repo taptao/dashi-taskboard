@@ -158,16 +158,18 @@ function requireStatus(value, allowed, name) {
 }
 
 export class WaveStore {
-  constructor(database) {
+  constructor(database, { createTaskRecord = null } = {}) {
     this.database = database;
+    this.createTaskRecord = createTaskRecord;
   }
 
   install() {
     this.database.exec(`
       CREATE TABLE IF NOT EXISTS task_waves (
         id TEXT PRIMARY KEY,
-        task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-        kind TEXT NOT NULL CHECK (kind IN ('research','execution','monitor','coffee-review')),
+        task_id TEXT REFERENCES tasks(id) ON DELETE CASCADE,
+        stream_id TEXT REFERENCES wave_streams(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL CHECK (kind IN ('research','execution','monitor','coffee-review','stream')),
         objective TEXT NOT NULL,
         status TEXT NOT NULL CHECK (status IN (
           'draft','ready','running','waiting_review','blocked','paused','completed','canceled'
@@ -179,10 +181,14 @@ export class WaveStore {
         failure_count INTEGER NOT NULL DEFAULT 0 CHECK (failure_count >= 0),
         version INTEGER NOT NULL DEFAULT 1 CHECK (version > 0),
         created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+        updated_at TEXT NOT NULL,
+        CHECK ((task_id IS NOT NULL) <> (stream_id IS NOT NULL))
       );
       CREATE UNIQUE INDEX IF NOT EXISTS task_waves_one_owner
         ON task_waves(task_id)
+        WHERE status IN ('ready','running','waiting_review','blocked','paused');
+      CREATE UNIQUE INDEX IF NOT EXISTS task_waves_one_stream_owner
+        ON task_waves(stream_id)
         WHERE status IN ('ready','running','waiting_review','blocked','paused');
 
       CREATE TABLE IF NOT EXISTS wave_runs (
@@ -193,7 +199,8 @@ export class WaveStore {
           'queued','running','succeeded','failed','skipped','interrupted'
         )),
         decision TEXT CHECK (decision IS NULL OR decision IN (
-          'continue','wait_user','promote_task','review_task','complete_wave','no_change'
+          'continue','wait_user','promote_task','review_task','complete_wave','no_change',
+          'request_gate'
         )),
         review_status TEXT NOT NULL CHECK (review_status IN (
           'not_required','pending','approved','rejected'
@@ -219,11 +226,15 @@ export class WaveStore {
         run_id TEXT NOT NULL REFERENCES wave_runs(id) ON DELETE CASCADE,
         kind TEXT NOT NULL CHECK (kind IN (
           'source','evidence','digest','proposal','deliverable','policy_change',
-          'coffee-review-candidate','coffee-decision'
+          'coffee-review-candidate','coffee-decision',
+          'signal','insight','idea','task_reference'
         )),
         content_json TEXT NOT NULL,
         external_url TEXT,
         content_hash TEXT NOT NULL,
+        stage TEXT CHECK (stage IS NULL OR stage IN ('sources','signals','insights','ideas','tasks')),
+        title TEXT,
+        state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active','superseded','rejected','promoted')),
         created_at TEXT NOT NULL
       );
       CREATE UNIQUE INDEX IF NOT EXISTS wave_artifacts_content_once
@@ -289,9 +300,33 @@ export class WaveStore {
         created_at TEXT NOT NULL,
         UNIQUE(run_id, artifact_id)
       );
+
+      CREATE TABLE IF NOT EXISTS wave_run_candidates (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES wave_runs(id) ON DELETE CASCADE,
+        stage TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        content_json TEXT NOT NULL,
+        client_key TEXT NOT NULL,
+        requires_gate INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL,
+        UNIQUE(run_id, client_key)
+      );
+
+      CREATE TABLE IF NOT EXISTS wave_run_candidate_links (
+        id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES wave_runs(id) ON DELETE CASCADE,
+        from_key TEXT NOT NULL,
+        to_key TEXT NOT NULL,
+        relation TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        UNIQUE(run_id, from_key, to_key, relation)
+      );
     `);
     this.#migrateWaveKinds();
     this.#migrateArtifactKinds();
+    this.#migrateRunDecisions();
     this.#migrateStreamOwnership();
     this.#migrateStagedArtifacts();
   }
@@ -377,6 +412,62 @@ export class WaveStore {
         CREATE UNIQUE INDEX wave_artifacts_content_once
           ON wave_artifacts(wave_id, kind, content_hash);
         CREATE INDEX wave_artifacts_wave_created ON wave_artifacts(wave_id, created_at);
+      `);
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    } finally {
+      this.database.exec("PRAGMA foreign_keys = ON");
+    }
+  }
+
+  #migrateRunDecisions() {
+    if (this.#tableSql("wave_runs").includes("'request_gate'")) return;
+    this.database.exec("PRAGMA foreign_keys = OFF; BEGIN IMMEDIATE");
+    try {
+      this.database.exec(`
+        CREATE TABLE wave_runs_decision_migration (
+          id TEXT PRIMARY KEY,
+          wave_id TEXT NOT NULL REFERENCES task_waves(id) ON DELETE CASCADE,
+          trigger TEXT NOT NULL CHECK (trigger IN ('manual','schedule','event','task_transition')),
+          status TEXT NOT NULL CHECK (status IN (
+            'queued','running','succeeded','failed','skipped','interrupted'
+          )),
+          decision TEXT CHECK (decision IS NULL OR decision IN (
+            'continue','wait_user','promote_task','review_task','complete_wave','no_change',
+            'request_gate'
+          )),
+          review_status TEXT NOT NULL CHECK (review_status IN (
+            'not_required','pending','approved','rejected'
+          )),
+          input_cursor_json TEXT,
+          resolved_config_json TEXT NOT NULL,
+          summary TEXT,
+          error TEXT,
+          lease_owner TEXT,
+          lease_expires_at TEXT,
+          reviewed_at TEXT,
+          reviewed_by TEXT,
+          review_reason TEXT,
+          started_at TEXT NOT NULL,
+          finished_at TEXT
+        );
+        INSERT INTO wave_runs_decision_migration (
+          id, wave_id, trigger, status, decision, review_status, input_cursor_json,
+          resolved_config_json, summary, error, lease_owner, lease_expires_at,
+          reviewed_at, reviewed_by, review_reason, started_at, finished_at
+        )
+        SELECT
+          id, wave_id, trigger, status, decision, review_status, input_cursor_json,
+          resolved_config_json, summary, error, lease_owner, lease_expires_at,
+          reviewed_at, reviewed_by, review_reason, started_at, finished_at
+        FROM wave_runs;
+        DROP TABLE wave_runs;
+        ALTER TABLE wave_runs_decision_migration RENAME TO wave_runs;
+        CREATE UNIQUE INDEX wave_runs_one_running
+          ON wave_runs(wave_id) WHERE status = 'running';
+        CREATE INDEX wave_runs_wave_started ON wave_runs(wave_id, started_at);
       `);
       this.database.exec("COMMIT");
     } catch (error) {
@@ -677,10 +768,330 @@ export class WaveStore {
     `).all(streamId).map(gateFromRow);
   }
 
+  getStreamGate(gateId) {
+    return gateFromRow(this.database.prepare(`
+      SELECT wave_gates.*, wave_artifacts.title AS artifact_title, wave_artifacts.kind AS artifact_kind
+      FROM wave_gates
+      JOIN wave_artifacts ON wave_artifacts.id = wave_gates.artifact_id
+      WHERE wave_gates.id = ?
+    `).get(gateId));
+  }
+
+  #pendingGateCount(runId) {
+    return Number(this.database.prepare(`
+      SELECT COUNT(*) AS count FROM wave_gates WHERE run_id = ? AND status = 'pending'
+    `).get(runId).count);
+  }
+
+  #resolveRunReview(runId, reviewStatus, actor, note, timestamp) {
+    this.database.prepare(`
+      UPDATE wave_runs
+      SET review_status = ?, reviewed_at = ?, reviewed_by = ?, review_reason = ?
+      WHERE id = ?
+    `).run(reviewStatus, timestamp, actor?.id ?? null, note ?? null, runId);
+  }
+
+  #resolveWaveReview(waveId, timestamp) {
+    this.database.prepare(`
+      UPDATE task_waves SET status = 'ready', version = version + 1, updated_at = ?
+      WHERE id = ? AND status = 'waiting_review'
+    `).run(timestamp, waveId);
+  }
+
+  approveStreamGate({ gateId, title, description, actor }) {
+    if (!this.createTaskRecord) throw waveError("TASK_CREATE_UNAVAILABLE", "Task creation is not wired for Stream Gate approval");
+    const timestamp = now();
+    let committed;
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const gate = this.database.prepare("SELECT * FROM wave_gates WHERE id = ?").get(gateId);
+      if (!gate) throw waveError("GATE_NOT_FOUND", `Wave Gate '${gateId}' does not exist`);
+      if (gate.status !== "pending") throw waveError("GATE_NOT_PENDING", `Wave Gate '${gateId}' is ${gate.status}`);
+      const stream = this.database.prepare("SELECT * FROM wave_streams WHERE id = ?").get(gate.stream_id);
+      if (!stream) throw waveError("STREAM_NOT_FOUND", `Wave Stream '${gate.stream_id}' does not exist`);
+      const artifact = this.database.prepare("SELECT * FROM wave_artifacts WHERE id = ?").get(gate.artifact_id);
+      if (!artifact) throw waveError("ARTIFACT_NOT_FOUND", `Artifact '${gate.artifact_id}' does not exist`);
+
+      const taskTitle = (title ?? artifact.title ?? "Stream Gate task").trim();
+      const taskId = this.createTaskRecord({
+        projectId: stream.project_id,
+        title: taskTitle,
+        description: description ?? null,
+        status: "todo",
+        priority: "none",
+        labels: [],
+        startDate: null,
+        dueDate: null,
+        actor,
+        assignee: actor,
+      }, { manageTransaction: false });
+
+      this.database.prepare(`
+        UPDATE wave_artifacts SET state = 'promoted' WHERE id = ?
+      `).run(artifact.id);
+
+      const referenceId = randomUUID();
+      const referenceHash = `sha256:${contentHashOf({ taskId, title: taskTitle })}`;
+      this.database.prepare(`
+        INSERT INTO wave_artifacts (
+          id, wave_id, run_id, kind, stage, title, state, content_json,
+          external_url, content_hash, created_at
+        ) VALUES (?, ?, ?, 'task_reference', 'tasks', ?, 'active', ?, NULL, ?, ?)
+        ON CONFLICT(wave_id, kind, content_hash) DO NOTHING
+      `).run(referenceId, gate.wave_id, gate.run_id, taskTitle, json({ taskId, title: taskTitle }), referenceHash, timestamp);
+      const reference = this.database.prepare(`
+        SELECT id FROM wave_artifacts
+        WHERE wave_id = ? AND kind = 'task_reference' AND content_hash = ? ORDER BY created_at DESC LIMIT 1
+      `).get(gate.wave_id, referenceHash);
+      this.database.prepare(`
+        INSERT INTO wave_artifact_links (
+          id, wave_id, run_id, from_artifact_id, to_artifact_id, relation, created_at
+        ) VALUES (?, ?, ?, ?, ?, 'creates_task', ?)
+        ON CONFLICT(run_id, from_artifact_id, to_artifact_id, relation) DO NOTHING
+      `).run(randomUUID(), gate.wave_id, gate.run_id, artifact.id, reference.id, timestamp);
+
+      this.database.prepare(`
+        UPDATE wave_gates
+        SET status = 'approved', decision_note = ?, task_id = ?, decided_at = ?, decided_by = ?
+        WHERE id = ?
+      `).run(description ?? null, taskId, timestamp, actor?.id ?? null, gateId);
+      this.database.prepare(`
+        UPDATE wave_streams SET version = version + 1, updated_at = ? WHERE id = ?
+      `).run(timestamp, stream.id);
+      if (this.#pendingGateCount(gate.run_id) === 0) {
+        this.#resolveRunReview(gate.run_id, "approved", actor, description ?? null, timestamp);
+        this.#resolveWaveReview(gate.wave_id, timestamp);
+      }
+      committed = { taskId, gateId, streamId: stream.id };
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+    return {
+      taskId: committed.taskId,
+      gate: this.getStreamGate(committed.gateId),
+      stream: this.getStream(committed.streamId),
+    };
+  }
+
+  rejectStreamGate({ gateId, note, actor }) {
+    const timestamp = now();
+    let committed;
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const gate = this.database.prepare("SELECT * FROM wave_gates WHERE id = ?").get(gateId);
+      if (!gate) throw waveError("GATE_NOT_FOUND", `Wave Gate '${gateId}' does not exist`);
+      if (gate.status !== "pending") throw waveError("GATE_NOT_PENDING", `Wave Gate '${gateId}' is ${gate.status}`);
+      const stream = this.database.prepare("SELECT * FROM wave_streams WHERE id = ?").get(gate.stream_id);
+      if (!stream) throw waveError("STREAM_NOT_FOUND", `Wave Stream '${gate.stream_id}' does not exist`);
+      this.database.prepare(`
+        UPDATE wave_artifacts SET state = 'rejected' WHERE id = ?
+      `).run(gate.artifact_id);
+      this.database.prepare(`
+        UPDATE wave_gates
+        SET status = 'rejected', decision_note = ?, decided_at = ?, decided_by = ?
+        WHERE id = ?
+      `).run(note ?? null, timestamp, actor?.id ?? null, gateId);
+      this.database.prepare(`
+        UPDATE wave_streams SET version = version + 1, updated_at = ? WHERE id = ?
+      `).run(timestamp, stream.id);
+      if (this.#pendingGateCount(gate.run_id) === 0) {
+        this.#resolveRunReview(gate.run_id, "rejected", actor, note ?? null, timestamp);
+        this.#resolveWaveReview(gate.wave_id, timestamp);
+      }
+      committed = { gateId, streamId: stream.id };
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+    return {
+      gate: this.getStreamGate(committed.gateId),
+      stream: this.getStream(committed.streamId),
+    };
+  }
+
   listRuns(waveId) {
     return this.database.prepare(`
       SELECT * FROM wave_runs WHERE wave_id = ? ORDER BY started_at DESC, id DESC
     `).all(waveId).map(runFromRow);
+  }
+
+  getRun(runId) {
+    return runFromRow(this.database.prepare("SELECT * FROM wave_runs WHERE id = ?").get(runId));
+  }
+
+  listRunCandidates(runId) {
+    return this.database.prepare(`
+      SELECT * FROM wave_run_candidates WHERE run_id = ? ORDER BY created_at, id
+    `).all(runId).map((row) => ({
+      id: row.id,
+      runId: row.run_id,
+      stage: row.stage,
+      kind: row.kind,
+      title: row.title,
+      content: parsed(row.content_json),
+      clientKey: row.client_key,
+      requiresGate: Number(row.requires_gate) === 1,
+      createdAt: row.created_at,
+    }));
+  }
+
+  listRunCandidateLinks(runId) {
+    return this.database.prepare(`
+      SELECT * FROM wave_run_candidate_links WHERE run_id = ? ORDER BY created_at, id
+    `).all(runId).map((row) => ({
+      id: row.id,
+      runId: row.run_id,
+      fromKey: row.from_key,
+      toKey: row.to_key,
+      relation: row.relation,
+      createdAt: row.created_at,
+    }));
+  }
+
+  addRunCandidate({ runId, stage, kind, title, content, clientKey, requiresGate }) {
+    const timestamp = now();
+    this.database.prepare(`
+      INSERT INTO wave_run_candidates (
+        id, run_id, stage, kind, title, content_json, client_key, requires_gate, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(run_id, client_key) DO NOTHING
+    `).run(randomUUID(), runId, stage, kind, title, json(content), clientKey, requiresGate ? 1 : 0, timestamp);
+    return this.listRunCandidates(runId).find((candidate) => candidate.clientKey === clientKey);
+  }
+
+  addRunCandidateLink({ runId, fromKey, toKey, relation }) {
+    const timestamp = now();
+    this.database.prepare(`
+      INSERT INTO wave_run_candidate_links (
+        id, run_id, from_key, to_key, relation, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(run_id, from_key, to_key, relation) DO NOTHING
+    `).run(randomUUID(), runId, fromKey, toKey, relation, timestamp);
+    return this.listRunCandidateLinks(runId).find(
+      (link) => link.fromKey === fromKey && link.toKey === toKey && link.relation === relation,
+    );
+  }
+
+  #clearRunCandidates(runIds) {
+    if (runIds.length === 0) return;
+    const placeholders = runIds.map(() => "?").join(", ");
+    this.database.prepare(`
+      DELETE FROM wave_run_candidate_links WHERE run_id IN (${placeholders})
+    `).run(...runIds);
+    this.database.prepare(`
+      DELETE FROM wave_run_candidates WHERE run_id IN (${placeholders})
+    `).run(...runIds);
+  }
+
+  #clearStaleRunCandidates(waveId) {
+    this.database.prepare(`
+      DELETE FROM wave_run_candidate_links
+      WHERE run_id IN (SELECT id FROM wave_runs WHERE wave_id = ? AND status != 'running')
+    `).run(waveId);
+    this.database.prepare(`
+      DELETE FROM wave_run_candidates
+      WHERE run_id IN (SELECT id FROM wave_runs WHERE wave_id = ? AND status != 'running')
+    `).run(waveId);
+  }
+
+  finishStreamRun({ runId, decision, summary, cursor, nextRunAt }) {
+    if (!["request_gate", "continue", "no_change", "complete_wave"].includes(decision)) {
+      throw waveError("INVALID_DECISION", `Stream Run decision must be 'request_gate', 'continue', 'no_change' or 'complete_wave'`);
+    }
+    const timestamp = now();
+    this.database.exec("BEGIN IMMEDIATE");
+    try {
+      const run = this.database.prepare("SELECT * FROM wave_runs WHERE id = ?").get(runId);
+      if (!run) throw waveError("RUN_NOT_FOUND", `Wave Run '${runId}' does not exist`);
+      if (run.status !== "running") throw waveError("RUN_ALREADY_FINISHED", `Wave Run '${runId}' is ${run.status}`);
+      const wave = this.database.prepare("SELECT * FROM task_waves WHERE id = ?").get(run.wave_id);
+      if (wave.kind !== "stream") {
+        throw waveError("NOT_STREAM_RUN", `Wave Run '${runId}' does not belong to a Stream`);
+      }
+      const outcome = resolveRunOutcome(decision, null, parsed(wave.cadence_json));
+      const candidates = this.listRunCandidates(runId);
+      const links = this.listRunCandidateLinks(runId);
+
+      const insertArtifact = this.database.prepare(`
+        INSERT INTO wave_artifacts (
+          id, wave_id, run_id, kind, stage, title, state, content_json,
+          external_url, content_hash, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, NULL, ?, ?)
+        ON CONFLICT(wave_id, kind, content_hash) DO NOTHING
+      `);
+      const artifactIdByKey = new Map();
+      for (const candidate of candidates) {
+        const hash = `sha256:${contentHashOf(candidate.content)}`;
+        insertArtifact.run(
+          randomUUID(), wave.id, runId, candidate.kind, candidate.stage, candidate.title,
+          json(candidate.content), hash, timestamp,
+        );
+        const artifact = this.database.prepare(`
+          SELECT id FROM wave_artifacts
+          WHERE wave_id = ? AND kind = ? AND content_hash = ? ORDER BY created_at DESC LIMIT 1
+        `).get(wave.id, candidate.kind, hash);
+        artifactIdByKey.set(candidate.clientKey, artifact.id);
+      }
+
+      const insertLink = this.database.prepare(`
+        INSERT INTO wave_artifact_links (
+          id, wave_id, run_id, from_artifact_id, to_artifact_id, relation, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(run_id, from_artifact_id, to_artifact_id, relation) DO NOTHING
+      `);
+      const artifactIdSet = new Set(artifactIdByKey.values());
+      for (const link of links) {
+        const fromId = artifactIdByKey.get(link.fromKey) ?? link.fromKey;
+        const toId = artifactIdByKey.get(link.toKey) ?? link.toKey;
+        if (!artifactIdSet.has(fromId) && !artifactIdSet.has(toId)) {
+          throw waveError("INVALID_LINK", `Link '${link.relation}' references unknown artifacts '${link.fromKey}' -> '${link.toKey}'`);
+        }
+        insertLink.run(randomUUID(), wave.id, runId, fromId, toId, link.relation, timestamp);
+      }
+
+      if (outcome.reviewStatus === "pending") {
+        const insertGate = this.database.prepare(`
+          INSERT INTO wave_gates (
+            id, stream_id, wave_id, run_id, artifact_id, status, created_at
+          ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
+          ON CONFLICT(run_id, artifact_id) DO NOTHING
+        `);
+        for (const candidate of candidates) {
+          if (!candidate.requiresGate) continue;
+          insertGate.run(
+            randomUUID(), wave.stream_id, wave.id, runId, artifactIdByKey.get(candidate.clientKey), timestamp,
+          );
+        }
+      }
+
+      this.database.prepare(`
+        UPDATE wave_runs
+        SET status = 'succeeded', decision = ?, review_status = ?, summary = ?,
+          lease_owner = NULL, lease_expires_at = NULL, finished_at = ?
+        WHERE id = ?
+      `).run(decision, outcome.reviewStatus, summary ?? null, timestamp, runId);
+      this.database.prepare(`
+        UPDATE task_waves
+        SET status = ?, cursor_json = ?, next_run_at = ?, failure_count = 0,
+          version = version + 1, updated_at = ?
+        WHERE id = ?
+      `).run(
+        outcome.waveStatus,
+        cursor === undefined ? wave.cursor_json : cursor === null ? null : json(cursor),
+        nextRunAt ?? null,
+        timestamp,
+        wave.id,
+      );
+      this.#clearRunCandidates([runId]);
+      this.database.exec("COMMIT");
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+    return this.getRun(runId);
   }
 
   listArtifacts(waveId) {
@@ -828,6 +1239,9 @@ export class WaveStore {
           UPDATE tasks SET status = 'in_progress', version = version + 1, updated_at = ?
           WHERE id = ? AND status = 'todo'
         `).run(timestamp, wave.task_id);
+      }
+      if (wave.kind === "stream") {
+        this.#clearStaleRunCandidates(waveId);
       }
       this.database.exec("COMMIT");
     } catch (error) {

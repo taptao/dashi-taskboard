@@ -421,7 +421,9 @@ export class TaskboardDatabase {
     this.database = new DatabaseSync(filename);
     this.database.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
     this.#migrate();
-    this.waves = new WaveStore(this.database);
+    this.waves = new WaveStore(this.database, {
+      createTaskRecord: (input, options) => this.createTaskRecord(input, options),
+    });
     this.waves.install();
     this.waves.recoverInterruptedRuns(new Date().toISOString());
     this.interruptAbandonedAiChatRuns();
@@ -1812,6 +1814,18 @@ export class TaskboardDatabase {
   createTask(input) {
     this.database.exec("BEGIN IMMEDIATE");
     try {
+      const id = this.createTaskRecord(input, { manageTransaction: false });
+      this.database.exec("COMMIT");
+      return this.getTask(id);
+    } catch (error) {
+      this.database.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  createTaskRecord(input, { manageTransaction = true } = {}) {
+    if (manageTransaction) this.database.exec("BEGIN IMMEDIATE");
+    try {
       const project = this.database.prepare(`
         SELECT
           projects.id,
@@ -1900,10 +1914,10 @@ export class TaskboardDatabase {
         timestamp,
         timestamp,
       );
-      this.database.exec("COMMIT");
-      return this.getTask(id);
+      if (manageTransaction) this.database.exec("COMMIT");
+      return id;
     } catch (error) {
-      this.database.exec("ROLLBACK");
+      if (manageTransaction) this.database.exec("ROLLBACK");
       throw error;
     }
   }

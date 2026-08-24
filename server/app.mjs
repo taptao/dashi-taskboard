@@ -34,6 +34,7 @@ import { createJiraIntegration } from "./jira-integration.mjs";
 import { ProjectSummaryService } from "./project-summary.mjs";
 import { WaveScheduler } from "./waves/scheduler.mjs";
 import { WaveService } from "./waves/service.mjs";
+import { HarnessRunApi } from "./waves/harness-run-api.mjs";
 import { CodexResearchExecutor } from "./waves/executors/codex-research.mjs";
 import { CodexTaskExecutor } from "./waves/executors/codex-task.mjs";
 import { CoffeeReviewExecutor } from "./waves/executors/coffee-review.mjs";
@@ -387,6 +388,57 @@ function parseStreamCreate(body) {
   };
 }
 
+function parseStreamRun(body) {
+  assertPlainObject(body);
+  assertAllowedKeys(body, new Set(["version", "trigger"]));
+  return {
+    version: body.version === undefined ? undefined : parseVersion(body.version),
+    trigger: stringField(body.trigger, "trigger", { maxLength: 32 }),
+  };
+}
+
+function parseGateApprove(body) {
+  assertPlainObject(body);
+  assertAllowedKeys(body, new Set(["title", "description"]));
+  return {
+    title: stringField(body.title, "title", { nullable: true, maxLength: 240 }),
+    description: stringField(body.description, "description", { nullable: true, maxLength: 100_000 }),
+  };
+}
+
+function parseGateReject(body) {
+  assertPlainObject(body);
+  assertAllowedKeys(body, new Set(["note"]));
+  return {
+    note: stringField(body.note, "note", { nullable: true, maxLength: 100_000 }),
+  };
+}
+
+function parseRunCandidate(body) {
+  assertPlainObject(body);
+  assertAllowedKeys(body, new Set(["stage", "kind", "title", "content", "clientKey", "requiresGate"]));
+  return body;
+}
+
+function parseRunLink(body) {
+  assertPlainObject(body);
+  assertAllowedKeys(body, new Set(["fromKey", "toKey", "relation"]));
+  return body;
+}
+
+function parseRunFinish(body) {
+  assertPlainObject(body);
+  assertAllowedKeys(body, new Set(["decision", "summary", "uncertainties", "nextWaveProposal"]));
+  return body;
+}
+
+function bearerTokenFromRequest(request) {
+  const header = requestHeader(request, "authorization") ?? "";
+  const match = header.match(/^Bearer\s+(\S+)$/i);
+  if (!match) throw new ApiError(401, "UNAUTHORIZED", "Missing or invalid Authorization header");
+  return match[1];
+}
+
 function parseWaveCreate(body) {
   assertPlainObject(body);
   assertAllowedKeys(body, new Set(["kind", "objective", "cadence", "policy"]));
@@ -501,14 +553,28 @@ function asCoffeeReviewApiError(error, fallback) {
 function asWaveApiError(error) {
   if (error instanceof ApiError) return error;
   const code = error?.code;
-  if (["TASK_NOT_FOUND", "WAVE_NOT_FOUND", "RUN_NOT_FOUND", "STREAM_NOT_FOUND"].includes(code)) {
+  if (["TASK_NOT_FOUND", "WAVE_NOT_FOUND", "RUN_NOT_FOUND", "STREAM_NOT_FOUND",
+    "STREAM_CONTROLLER_NOT_FOUND", "GATE_NOT_FOUND", "ARTIFACT_NOT_FOUND"].includes(code)) {
     return new ApiError(404, code, error.message);
   }
-  if (["VERSION_CONFLICT", "WAVE_VERSION_CONFLICT", "WAVE_ALREADY_REVIEWED"].includes(code)
+  if (["VERSION_CONFLICT", "WAVE_VERSION_CONFLICT", "STREAM_VERSION_CONFLICT",
+    "GATE_NOT_PENDING", "WAVE_ALREADY_REVIEWED"].includes(code)
     || /task_waves_one_owner|UNIQUE constraint failed: task_waves\.task_id/.test(error?.message ?? "")) {
     return new ApiError(409, code ?? "WAVE_OWNERSHIP_CONFLICT", error.message);
   }
   return new ApiError(400, code ?? "INVALID_WAVE_REQUEST", error instanceof Error ? error.message : "Invalid Wave request");
+}
+
+function asHarnessApiError(error) {
+  if (error instanceof ApiError) return error;
+  const code = error?.code;
+  if (code === "UNAUTHORIZED" || code === "TOKEN_EXPIRED") return new ApiError(401, code, error.message);
+  if (code === "FORBIDDEN") return new ApiError(403, code, error.message);
+  if (["RUN_NOT_FOUND", "INPUT_NOT_FOUND", "STREAM_NOT_FOUND"].includes(code)) {
+    return new ApiError(404, code, error.message);
+  }
+  if (code === "RUN_NOT_RUNNING") return new ApiError(409, code, error.message);
+  return new ApiError(400, code ?? "INVALID_WAVE_RUN_REQUEST", error instanceof Error ? error.message : "Invalid Wave Run request");
 }
 
 function parseSortOrder(value) {
@@ -1753,6 +1819,7 @@ export function createTaskboardServer(options = {}) {
     skillPath: resolved.skillPath,
     listComments: async (taskId) => database.listComments(taskId),
   });
+  const harnessRunApi = new HarnessRunApi({ store: database.waves, now });
   const waveSources = new WaveSourceStore({ filePath: resolved.waveSourcesPath });
   const executors = {
     local: executeLocal,
@@ -1778,6 +1845,18 @@ export function createTaskboardServer(options = {}) {
       ...(coffeeCatalog ? { adapter: coffeeCatalog } : {}),
     });
   }
+  executors["deepseek-harness"] = {
+    // 临时验证执行器:等待 Headless Worker 通过 wave_finish 提交决策,
+    // Task 4 将替换为真实的 DeepSeek Harness worker 连接。
+    async execute({ runId, token }) {
+      console.log(`WAVE_VERIFY_TOKEN=${token ?? ""}`);
+      console.log(`WAVE_VERIFY_RUN=${runId}`);
+      const outcome = await harnessRunApi.waitForFinish(runId, 10 * 60_000);
+      return { decision: outcome.decision, summary: outcome.summary };
+    },
+    async interrupt() {},
+    async close() {},
+  };
   const waves = new WaveService({
     database,
     store: database.waves,
@@ -1786,6 +1865,7 @@ export function createTaskboardServer(options = {}) {
     emit: (type, payload) => events.emit(type, payload),
     now,
     leaseOwner: `taskboard:${process.pid}`,
+    harnessRunApi,
     modelDefaults: {
       model: options.defaultModel ?? process.env.CODEX_TASKBOARD_DEFAULT_MODEL ?? null,
       reasoningEffort: options.defaultReasoningEffort
@@ -2774,6 +2854,118 @@ export function createTaskboardServer(options = {}) {
           });
         } catch (error) {
           throw asWaveApiError(error);
+        }
+      }
+
+      const streamInputsRoute = pathname.match(/^\/api\/wave-streams\/([^/]+)\/inputs$/);
+      if (streamInputsRoute) {
+        try {
+          if (request.method !== "POST") return methodNotAllowed(response, ["POST"]);
+          const streamId = decodeRouteSegment(streamInputsRoute[1], "Stream id");
+          return sendJson(response, 201, waveStreams.ingest(streamId, parseWaveInput(await readJson(request))));
+        } catch (error) {
+          throw asWaveApiError(error);
+        }
+      }
+
+      const streamRunRoute = pathname.match(/^\/api\/wave-streams\/([^/]+)\/actions\/run$/);
+      if (streamRunRoute) {
+        try {
+          if (request.method !== "POST") return methodNotAllowed(response, ["POST"]);
+          const streamId = decodeRouteSegment(streamRunRoute[1], "Stream id");
+          const input = parseStreamRun(await readJson(request));
+          return sendJson(response, 202, waveStreams.run(streamId, {
+            trigger: input.trigger,
+            version: input.version,
+          }));
+        } catch (error) {
+          throw asWaveApiError(error);
+        }
+      }
+
+      const streamGateRoute = pathname.match(/^\/api\/wave-streams\/([^/]+)\/gates\/([^/]+)\/(approve|reject)$/);
+      if (streamGateRoute) {
+        try {
+          if (request.method !== "POST") return methodNotAllowed(response, ["POST"]);
+          const streamId = decodeRouteSegment(streamGateRoute[1], "Stream id");
+          const gateId = decodeRouteSegment(streamGateRoute[2], "Gate id");
+          const action = streamGateRoute[3];
+          const actor = actorFromRequest(request);
+          if (action === "approve") {
+            return sendJson(response, 200, waveStreams.approveGate(
+              streamId,
+              gateId,
+              { ...parseGateApprove(await readJson(request)), actor },
+            ));
+          }
+          return sendJson(response, 200, waveStreams.rejectGate(
+            streamId,
+            gateId,
+            { ...parseGateReject(await readJson(request)), actor },
+          ));
+        } catch (error) {
+          throw asWaveApiError(error);
+        }
+      }
+
+      const internalRunTool = pathname.match(/^\/api\/internal\/wave-runs\/([^/]+)\/(context|search|candidates|links|finish)$/);
+      if (internalRunTool) {
+        try {
+          const runId = decodeRouteSegment(internalRunTool[1], "Wave Run id");
+          const tool = internalRunTool[2];
+          const scope = harnessRunApi.authorize(bearerTokenFromRequest(request));
+          if (scope.runId !== runId) {
+            throw new ApiError(403, "FORBIDDEN", "Run token does not match this run");
+          }
+          if (tool === "context") {
+            if (request.method !== "GET") return methodNotAllowed(response, ["GET"]);
+            return sendJson(response, 200, harnessRunApi.getContext(runId));
+          }
+          if (tool === "search") {
+            if (request.method !== "GET") return methodNotAllowed(response, ["GET"]);
+            const q = url.searchParams.get("q");
+            const stage = url.searchParams.get("stage");
+            return sendJson(response, 200, {
+              artifacts: harnessRunApi.searchArtifacts(runId, { q, stage }),
+            });
+          }
+          if (tool === "candidates") {
+            if (request.method !== "POST") return methodNotAllowed(response, ["POST"]);
+            return sendJson(response, 201, {
+              candidate: harnessRunApi.addCandidate(runId, parseRunCandidate(await readJson(request))),
+            });
+          }
+          if (tool === "links") {
+            if (request.method !== "POST") return methodNotAllowed(response, ["POST"]);
+            return sendJson(response, 201, {
+              link: harnessRunApi.addLink(runId, parseRunLink(await readJson(request))),
+            });
+          }
+          if (tool === "finish") {
+            if (request.method !== "POST") return methodNotAllowed(response, ["POST"]);
+            return sendJson(response, 200, {
+              run: harnessRunApi.finish(runId, parseRunFinish(await readJson(request))),
+            });
+          }
+          throw new ApiError(404, "NOT_FOUND", "API route not found");
+        } catch (error) {
+          throw asHarnessApiError(error);
+        }
+      }
+
+      const internalRunSource = pathname.match(/^\/api\/internal\/wave-runs\/([^/]+)\/sources\/([^/]+)$/);
+      if (internalRunSource) {
+        try {
+          if (request.method !== "GET") return methodNotAllowed(response, ["GET"]);
+          const runId = decodeRouteSegment(internalRunSource[1], "Wave Run id");
+          const inputId = decodeRouteSegment(internalRunSource[2], "Input id");
+          const scope = harnessRunApi.authorize(bearerTokenFromRequest(request));
+          if (scope.runId !== runId) {
+            throw new ApiError(403, "FORBIDDEN", "Run token does not match this run");
+          }
+          return sendJson(response, 200, { input: harnessRunApi.readSource(runId, inputId) });
+        } catch (error) {
+          throw asHarnessApiError(error);
         }
       }
 

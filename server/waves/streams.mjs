@@ -66,6 +66,70 @@ export class WaveStreamsService {
     return this.store.listProjectStreams(projectId);
   }
 
+  #requireStream(streamId) {
+    const stream = this.store.getStream(streamId);
+    if (!stream) throw streamError("STREAM_NOT_FOUND", `Wave Stream '${streamId}' does not exist`);
+    const controller = this.store.getWave(stream.controllerId);
+    if (!controller) throw streamError("STREAM_CONTROLLER_NOT_FOUND", `Wave Stream '${streamId}' has no controller`);
+    return { stream, controller };
+  }
+
+  ingest(streamId, input) {
+    const { stream, controller } = this.#requireStream(streamId);
+    const result = this.waves.ingest(controller.id, input);
+    this.emit("stream.ingested", { projectId: stream.projectId, streamId: stream.id });
+    return { ...result, stream };
+  }
+
+  run(streamId, { trigger = "manual", version } = {}) {
+    const { stream, controller } = this.#requireStream(streamId);
+    if (version !== undefined && stream.version !== version) {
+      throw streamError("STREAM_VERSION_CONFLICT", `Wave Stream '${streamId}' has changed`);
+    }
+    const run = this.waves.run(controller.id, { trigger });
+    return { stream, wave: this.store.getWave(controller.id), run };
+  }
+
+  approveGate(streamId, gateId, input) {
+    const { stream } = this.#requireStream(streamId);
+    const gate = this.store.getStreamGate(gateId);
+    if (!gate || gate.streamId !== streamId) {
+      throw streamError("GATE_NOT_FOUND", `Wave Gate '${gateId}' does not exist on Stream '${streamId}'`);
+    }
+    const result = this.store.approveStreamGate({
+      gateId,
+      title: input.title,
+      description: input.description,
+      actor: input.actor,
+    });
+    this.emit("stream.gate.approved", {
+      projectId: stream.projectId,
+      streamId: stream.id,
+      gateId,
+      taskId: result.taskId,
+    });
+    return { ...result, stream: this.store.getStream(stream.id) };
+  }
+
+  rejectGate(streamId, gateId, input) {
+    const { stream } = this.#requireStream(streamId);
+    const gate = this.store.getStreamGate(gateId);
+    if (!gate || gate.streamId !== streamId) {
+      throw streamError("GATE_NOT_FOUND", `Wave Gate '${gateId}' does not exist on Stream '${streamId}'`);
+    }
+    const result = this.store.rejectStreamGate({
+      gateId,
+      note: input.note,
+      actor: input.actor,
+    });
+    this.emit("stream.gate.rejected", {
+      projectId: stream.projectId,
+      streamId: stream.id,
+      gateId,
+    });
+    return { ...result, stream: this.store.getStream(stream.id) };
+  }
+
   getStreamView(streamId, { waveRunId = null, compareRunId = null } = {}) {
     const stream = this.store.getStream(streamId);
     if (!stream) throw streamError("STREAM_NOT_FOUND", `Wave Stream '${streamId}' does not exist`);
