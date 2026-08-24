@@ -6,6 +6,7 @@ import {
   resolveReviewOutcome,
 } from "./domain.mjs";
 import { normalizeManualInput } from "./input-providers/manual.mjs";
+import { pullRssInputs } from "./input-providers/rss.mjs";
 
 function waveError(code, message) {
   const error = new Error(message);
@@ -235,7 +236,22 @@ export class WaveService {
     return run;
   }
 
+  async #pullProviderInputs(wave) {
+    const provider = wave.policy.provider;
+    if (provider.type === "rss") {
+      return pullRssInputs({ sourceUrl: provider.sourceUrl, now: isoNow(this.now) });
+    }
+    throw new Error(`Wave provider '${provider.type}' is not supported`);
+  }
+
   async #completeRun(run, claimedWave) {
+    const providerType = claimedWave.policy.provider.type;
+    if (providerType !== "manual") {
+      const pulled = await this.#pullProviderInputs(claimedWave);
+      if (pulled.length > 0) {
+        this.store.ingest(claimedWave.id, pulled);
+      }
+    }
     const items = this.store.listPendingIngress(
       claimedWave.id,
       run.inputCursor,

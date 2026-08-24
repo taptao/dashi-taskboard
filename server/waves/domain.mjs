@@ -79,9 +79,23 @@ export function normalizeWavePolicy(value = {}) {
   if (value.version !== undefined && value.version !== 1) {
     throw new Error("policy.version must be 1");
   }
-  rejectUnknownKeys(provider, ["type"], "policy.provider");
-  if ((provider.type ?? POLICY_DEFAULTS.provider.type) !== "manual") {
-    throw new Error("policy.provider.type must be 'manual'");
+  rejectUnknownKeys(provider, ["type", "sourceUrl"], "policy.provider");
+  const providerType = provider.type ?? POLICY_DEFAULTS.provider.type;
+  if (providerType === "manual" && Object.keys(provider).length > 1) {
+    throw new Error("manual provider takes no extra fields");
+  }
+  if (!["manual", "rss"].includes(providerType)) {
+    throw new Error("policy.provider.type must be 'manual' or 'rss'");
+  }
+  if (providerType === "rss") {
+    if (typeof provider.sourceUrl !== "string" || !provider.sourceUrl.trim()) {
+      throw new Error("RSS provider requires a sourceUrl");
+    }
+    try {
+      new URL(provider.sourceUrl);
+    } catch {
+      throw new Error("RSS provider sourceUrl must be a URL");
+    }
   }
   rejectUnknownKeys(executor, ["type", "model", "reasoningEffort", "sandbox"], "policy.executor");
   const executorType = executor.type ?? POLICY_DEFAULTS.executor.type;
@@ -103,7 +117,10 @@ export function normalizeWavePolicy(value = {}) {
 
   return {
     version: 1,
-    provider: { type: "manual" },
+    provider: {
+      type: providerType,
+      ...(providerType === "rss" ? { sourceUrl: provider.sourceUrl } : {}),
+    },
     executor: {
       type: executorType,
       model: executor.model ?? null,
