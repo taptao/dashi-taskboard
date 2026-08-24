@@ -11,6 +11,7 @@ interface WaveInspectorProps {
   onRefresh: () => void;
   onError: (message: string) => void;
   onOpenTask: (task: { identifier: string; projectId: string }) => void;
+  onApproved?: (gate: StreamGate) => void;
 }
 
 function decisionLabel(decision: string | null, text: (zh: string, en: string) => string): string {
@@ -75,7 +76,7 @@ function GateApproveDialog({ gate, onClose, onDone }: {
   );
 }
 
-export function WaveInspector({ view, selected, projectId, onRefresh, onError, onOpenTask }: WaveInspectorProps) {
+export function WaveInspector({ view, selected, projectId, onRefresh, onError, onOpenTask, onApproved }: WaveInspectorProps) {
   const { text } = useTaskboardI18n();
   const [approvingGate, setApprovingGate] = useState<StreamGate | null>(null);
   const [rejectingGate, setRejectingGate] = useState<StreamGate | null>(null);
@@ -227,6 +228,7 @@ export function WaveInspector({ view, selected, projectId, onRefresh, onError, o
             setApprovingGate(null);
             setJustApprovedTaskId(taskId);
             onRefresh();
+            onApproved?.(approvingGate);
           }}
         />
       )}

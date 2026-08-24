@@ -226,6 +226,7 @@ export function WaveWorkspaceView({ project, onOpenTask, onError }: WaveWorkspac
               onRefresh={() => refresh()}
               onError={reportError}
               onOpenTask={onOpenTask}
+              onApproved={(gate) => setSelectedRunId(gate.runId)}
             />
           </div>
         </>
