@@ -42,11 +42,16 @@ export type WaveCadence =
   | { type: "manual" }
   | { type: "interval"; intervalMinutes: 5 | 10 | 15 | 30 | 60 };
 
+export type WaveProvider =
+  | { type: "manual" }
+  | { type: "rss"; sourceUrl: string }
+  | { type: "tavily"; query: string; days?: number };
+
 export interface WavePolicy {
   version: 1;
-  provider: { type: "manual" };
+  provider: WaveProvider;
   executor: {
-    type: "local" | "codex-research" | "coffee-review";
+    type: "local" | "codex-research" | "coffee-review" | "deepseek";
     model: string | null;
     reasoningEffort: string | null;
     sandbox: "read-only";
@@ -122,18 +127,36 @@ export interface WaveArtifact {
 }
 
 export interface WavePolicyInput {
+  provider?: WaveProvider;
   executor?: {
-    type: "local" | "codex-research" | "codex-task";
+    type: "local" | "codex-research" | "codex-task" | "coffee-review" | "deepseek";
     model?: string | null;
     reasoningEffort?: string | null;
   };
 }
 
 export interface WaveCreateInput {
-  kind: "research" | "execution";
+  kind: "research" | "execution" | "coffee-review";
   objective: string;
   cadence: WaveCadence;
   policy: WavePolicyInput;
+}
+
+export interface WaveIngressItem {
+  id: string;
+  waveId: string;
+  provider: string;
+  externalId: string | null;
+  dedupeKey: string;
+  observedAt: string;
+  title: string;
+  body: string | null;
+  sourceUrl: string | null;
+  tags: string[];
+  metadata: Record<string, unknown>;
+  contentHash: string;
+  createdAt: string;
+  sequence: number;
 }
 
 export type CoffeeReviewAction =

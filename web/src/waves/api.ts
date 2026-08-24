@@ -5,6 +5,7 @@ import type {
   Wave,
   WaveArtifact,
   WaveCreateInput,
+  WaveIngressItem,
   WaveRun,
 } from "./types";
 
@@ -125,6 +126,14 @@ export async function listWaveRuns(waveId: string, signal?: AbortSignal): Promis
     { signal },
   );
   return data.runs;
+}
+
+export async function listWaveInputs(waveId: string, signal?: AbortSignal): Promise<WaveIngressItem[]> {
+  const data = await requestTaskboard<{ items: WaveIngressItem[] }>(
+    `/api/waves/${encodeURIComponent(waveId)}/inputs`,
+    { signal },
+  );
+  return data.items;
 }
 
 export async function listWaveArtifacts(

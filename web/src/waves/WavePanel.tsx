@@ -9,6 +9,7 @@ import {
   updateWave,
   listTaskWaves,
   listWaveArtifacts,
+  listWaveInputs,
   listWaveRuns,
   pauseWave,
   rejectWave,
@@ -26,6 +27,8 @@ import type {
   WaveArtifact,
   WaveCadence,
   WaveDecision,
+  WaveIngressItem,
+  WavePolicyInput,
   WaveReviewStatus,
   WaveRun,
   WaveRunStatus,
@@ -109,7 +112,27 @@ function executorLabel(wave: Wave, language: TaskboardLanguage): string {
   if (wave.policy.executor.type === "codex-task") {
     return language === "zh" ? `Codex 执行 · ${model}` : `Codex task · ${model}`;
   }
+  if (wave.policy.executor.type === "deepseek") {
+    return language === "zh" ? `DeepSeek · ${model}` : `DeepSeek · ${model}`;
+  }
+  if (wave.policy.executor.type === "coffee-review") {
+    return language === "zh" ? `咖啡审核 · ${model}` : `Coffee review · ${model}`;
+  }
   return language === "zh" ? `Codex 研究 · ${model}` : `Codex research · ${model}`;
+}
+
+function providerLabel(wave: Wave, language: TaskboardLanguage): string {
+  const provider = wave.policy.provider;
+  if (provider.type === "rss") {
+    return language === "zh" ? `RSS · ${provider.sourceUrl}` : `RSS · ${provider.sourceUrl}`;
+  }
+  if (provider.type === "tavily") {
+    const days = provider.days ? ` · ${provider.days}d` : "";
+    return language === "zh"
+      ? `Tavily · ${provider.query}${days}`
+      : `Tavily · ${provider.query}${days}`;
+  }
+  return language === "zh" ? "手动输入" : "manual input";
 }
 
 function relativeTime(value: string, locale: string): string {
@@ -142,11 +165,16 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
   const [wave, setWave] = useState<Wave | null>(null);
   const [runs, setRuns] = useState<WaveRun[]>([]);
   const [artifacts, setArtifacts] = useState<WaveArtifact[]>([]);
+  const [inputs, setInputs] = useState<WaveIngressItem[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [objective, setObjective] = useState("");
-  const [waveKind, setWaveKind] = useState<"research" | "execution">("research");
-  const [executorType, setExecutorType] = useState<"local" | "codex-research" | "codex-task">("local");
+  const [waveKind, setWaveKind] = useState<"research" | "execution" | "coffee-review">("research");
+  const [executorType, setExecutorType] = useState<"local" | "codex-research" | "codex-task" | "deepseek">("local");
   const [cadenceChoice, setCadenceChoice] = useState<"manual" | (typeof CADENCE_OPTIONS)[number]>("manual");
+  const [providerChoice, setProviderChoice] = useState<"manual" | "rss" | "tavily">("manual");
+  const [sourceUrl, setSourceUrl] = useState("");
+  const [tavilyQuery, setTavilyQuery] = useState("");
+  const [tavilyDays, setTavilyDays] = useState("");
   const [rejecting, setRejecting] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
   const [creatingNext, setCreatingNext] = useState(false);
@@ -186,11 +214,13 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
       getWave(currentWaveId, controller.signal),
       listWaveRuns(currentWaveId, controller.signal),
       listWaveArtifacts(currentWaveId, controller.signal),
+      listWaveInputs(currentWaveId, controller.signal),
     ]).then(
-      ([nextWave, nextRuns, nextArtifacts]) => {
+      ([nextWave, nextRuns, nextArtifacts, nextInputs]) => {
         setWave(nextWave);
         setRuns(nextRuns);
         setArtifacts(nextArtifacts);
+        setInputs(nextInputs);
       },
       (error) => {
         if ((error as Error).name === "AbortError") return;
@@ -221,16 +251,31 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
       const cadence = cadenceChoice === "manual"
         ? { type: "manual" as const }
         : { type: "interval" as const, intervalMinutes: cadenceChoice };
-      const codexType = executorType === "codex-task" ? "codex-task" : "codex-research";
-      const policy = executorType === "local"
-        ? { executor: { type: "local" as const } }
-        : {
-          executor: {
-            type: codexType as "codex-research" | "codex-task",
-            model: waveDefaults.model,
-            reasoningEffort: waveDefaults.reasoningEffort,
-          },
-        };
+      const provider: WavePolicyInput["provider"] = providerChoice === "rss"
+        ? { type: "rss", sourceUrl: sourceUrl.trim() }
+        : providerChoice === "tavily"
+          ? {
+            type: "tavily",
+            query: tavilyQuery.trim(),
+            ...(Number.isInteger(Number(tavilyDays)) && Number(tavilyDays) > 0
+              ? { days: Number(tavilyDays) }
+              : {}),
+          }
+          : { type: "manual" };
+      const policy: WavePolicyInput = {
+        ...(providerChoice !== "manual" ? { provider } : {}),
+        executor: executorType === "local"
+          ? { type: "local" as const }
+          : executorType === "deepseek"
+            ? { type: "deepseek" as const, model: null, reasoningEffort: null }
+            : {
+              type: (executorType === "codex-task" ? "codex-task" : "codex-research") as
+                | "codex-research"
+                | "codex-task",
+              model: waveDefaults.model,
+              reasoningEffort: waveDefaults.reasoningEffort,
+            },
+      };
       const result = await createTaskWave(task.id, {
         kind: waveKind,
         objective: trimmed,
@@ -323,8 +368,15 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
               value={waveKind}
               aria-label={text("Wave 类型", "Wave kind")}
               onChange={(event) => {
-                const next = event.target.value === "execution" ? "execution" : "research";
+                const next = event.target.value === "execution"
+                  ? "execution"
+                  : event.target.value === "coffee-review"
+                    ? "coffee-review"
+                    : "research";
                 setWaveKind(next);
+                if (next === "execution" && executorType !== "local" && executorType !== "codex-task") {
+                  setExecutorType("local");
+                }
                 if (next === "research" && executorType === "codex-task") {
                   setExecutorType("local");
                 }
@@ -332,6 +384,7 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
             >
               <option value="research">{text("研究", "Research")}</option>
               <option value="execution">{text("执行", "Execution")}</option>
+              <option value="coffee-review">{text("咖啡审核", "Coffee review")}</option>
             </select>
             <select
               value={executorType}
@@ -339,12 +392,19 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
               onChange={(event) => {
                 const value = event.target.value;
                 setExecutorType(
-                  value === "codex-research" || value === "codex-task" ? value : "local",
+                  value === "codex-research" || value === "codex-task" || value === "deepseek"
+                    ? value
+                    : "local",
                 );
               }}
             >
               <option value="local">{text("本地执行", "Local executor")}</option>
-              <option value="codex-research">{text("Codex 研究", "Codex research")}</option>
+              {waveKind !== "execution" && (
+                <>
+                  <option value="codex-research">{text("Codex 研究", "Codex research")}</option>
+                  <option value="deepseek">{text("DeepSeek 直连", "DeepSeek")}</option>
+                </>
+              )}
               {waveKind === "execution" && (
                 <option value="codex-task">{text("Codex 执行", "Codex task")}</option>
               )}
@@ -366,6 +426,50 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
                 </option>
               ))}
             </select>
+            <select
+              value={providerChoice}
+              aria-label={text("数据源", "Source")}
+              onChange={(event) => {
+                const value = event.target.value;
+                setProviderChoice(value === "rss" || value === "tavily" ? value : "manual");
+              }}
+            >
+              <option value="manual">{text("手动输入", "Manual input")}</option>
+              <option value="rss">RSS</option>
+              <option value="tavily">Tavily 搜索</option>
+            </select>
+            {providerChoice === "rss" && (
+              <input
+                className="wave-create-source"
+                type="url"
+                value={sourceUrl}
+                placeholder={text("Feed URL（如 …/atom.xml）", "Feed URL (e.g. …/atom.xml)")}
+                aria-label={text("RSS 地址", "RSS feed URL")}
+                onChange={(event) => setSourceUrl(event.target.value)}
+              />
+            )}
+            {providerChoice === "tavily" && (
+              <>
+                <input
+                  className="wave-create-source"
+                  type="text"
+                  value={tavilyQuery}
+                  placeholder={text("搜索词…", "Search query…")}
+                  aria-label={text("搜索词", "Search query")}
+                  onChange={(event) => setTavilyQuery(event.target.value)}
+                />
+                <input
+                  className="wave-create-source wave-create-days"
+                  type="number"
+                  min={1}
+                  max={30}
+                  value={tavilyDays}
+                  placeholder={text("近 N 天（可选）", "Days (optional)")}
+                  aria-label={text("搜索时间范围", "Days")}
+                  onChange={(event) => setTavilyDays(event.target.value)}
+                />
+              </>
+            )}
             {(executorType === "codex-research" || executorType === "codex-task") && (
               <span className="wave-create-model">
                 {text(
@@ -378,7 +482,9 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
           <button
             className="button primary"
             type="submit"
-            disabled={!objective.trim() || busy === "create"}
+            disabled={!objective.trim() || busy === "create"
+              || (providerChoice === "rss" && !sourceUrl.trim())
+              || (providerChoice === "tavily" && !tavilyQuery.trim())}
           >
             {busy === "create"
               ? text("创建中…", "Creating…")
@@ -400,6 +506,7 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
           <p className="wave-objective">{wave.objective}</p>
           <div className="wave-meta">
             <span>{label(language, KIND_LABELS[wave.kind])}</span>
+            <span>{providerLabel(wave, language)}</span>
             <span>{cadenceLabel(wave.cadence, language)}</span>
             <span>{executorLabel(wave, language)}</span>
             {wave.nextRunAt && (
@@ -415,7 +522,8 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
 
           {wave.status === "ready"
             && wave.policy.executor.type !== "local"
-            && wave.policy.executor.type !== "coffee-review" && (
+            && wave.policy.executor.type !== "coffee-review"
+            && wave.policy.executor.type !== "deepseek" && (
             <div className="wave-model-edit">
               <select
                 value={wave.policy.executor.model ?? ""}
@@ -608,6 +716,34 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
                   );
                 })}
             </div>
+          )}
+
+          {inputs.length > 0 && (
+            <details className="wave-inputs">
+              <summary>
+                {text(`输入材料 ${inputs.length}`, `Inputs ${inputs.length}`)}
+              </summary>
+              <ul>
+                {inputs.map((item) => (
+                  <li className="wave-input-item" key={item.id}>
+                    <span className="wave-input-provider">{item.provider}</span>
+                    <div>
+                      {item.sourceUrl
+                        ? (
+                          <a href={item.sourceUrl} target="_blank" rel="noreferrer">
+                            {item.title}
+                          </a>
+                        )
+                        : <span>{item.title}</span>}
+                      {item.body && <p>{item.body.slice(0, 200)}</p>}
+                      <time title={exactTime(item.observedAt, locale)}>
+                        {relativeTime(item.observedAt, locale)}
+                      </time>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </details>
           )}
 
           <ol className="wave-run-list">
