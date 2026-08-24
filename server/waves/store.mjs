@@ -130,6 +130,7 @@ function artifactFromRow(row) {
     content: parsed(row.content_json),
     externalUrl: row.external_url,
     contentHash: row.content_hash,
+    clientKey: row.client_key ?? null,
     createdAt: row.created_at,
   };
 }
@@ -232,6 +233,7 @@ export class WaveStore {
         content_json TEXT NOT NULL,
         external_url TEXT,
         content_hash TEXT NOT NULL,
+        client_key TEXT,
         stage TEXT CHECK (stage IS NULL OR stage IN ('sources','signals','insights','ideas','tasks')),
         title TEXT,
         state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active','superseded','rejected','promoted')),
@@ -329,6 +331,7 @@ export class WaveStore {
     this.#migrateRunDecisions();
     this.#migrateStreamOwnership();
     this.#migrateStagedArtifacts();
+    this.#migrateArtifactClientKey();
   }
 
   #tableSql(name) {
@@ -572,6 +575,12 @@ export class WaveStore {
     } finally {
       this.database.exec("PRAGMA foreign_keys = ON");
     }
+  }
+
+  #migrateArtifactClientKey() {
+    const columns = this.database.prepare("PRAGMA table_info(wave_artifacts)").all();
+    if (columns.some((column) => column.name === "client_key")) return;
+    this.database.exec("ALTER TABLE wave_artifacts ADD COLUMN client_key TEXT");
   }
 
   createWave({ taskId, kind, objective, status, cadence, policy, actor }) {
@@ -1018,8 +1027,8 @@ export class WaveStore {
       const insertArtifact = this.database.prepare(`
         INSERT INTO wave_artifacts (
           id, wave_id, run_id, kind, stage, title, state, content_json,
-          external_url, content_hash, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, NULL, ?, ?)
+          external_url, content_hash, client_key, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'active', ?, NULL, ?, ?, ?)
         ON CONFLICT(wave_id, kind, content_hash) DO NOTHING
       `);
       const artifactIdByKey = new Map();
@@ -1027,7 +1036,7 @@ export class WaveStore {
         const hash = `sha256:${contentHashOf(candidate.content)}`;
         insertArtifact.run(
           randomUUID(), wave.id, runId, candidate.kind, candidate.stage, candidate.title,
-          json(candidate.content), hash, timestamp,
+          json(candidate.content), hash, candidate.clientKey, timestamp,
         );
         const artifact = this.database.prepare(`
           SELECT id FROM wave_artifacts
@@ -1036,18 +1045,24 @@ export class WaveStore {
         artifactIdByKey.set(candidate.clientKey, artifact.id);
       }
 
+      const findArtifactByKey = this.database.prepare(`
+        SELECT id FROM wave_artifacts
+        WHERE wave_id = ? AND client_key = ? ORDER BY created_at DESC LIMIT 1
+      `);
       const insertLink = this.database.prepare(`
         INSERT INTO wave_artifact_links (
           id, wave_id, run_id, from_artifact_id, to_artifact_id, relation, created_at
         ) VALUES (?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(run_id, from_artifact_id, to_artifact_id, relation) DO NOTHING
       `);
-      const artifactIdSet = new Set(artifactIdByKey.values());
       for (const link of links) {
-        const fromId = artifactIdByKey.get(link.fromKey) ?? link.fromKey;
-        const toId = artifactIdByKey.get(link.toKey) ?? link.toKey;
-        if (!artifactIdSet.has(fromId) && !artifactIdSet.has(toId)) {
-          throw waveError("INVALID_LINK", `Link '${link.relation}' references unknown artifacts '${link.fromKey}' -> '${link.toKey}'`);
+        const fromId = artifactIdByKey.get(link.fromKey)
+          ?? findArtifactByKey.get(wave.id, link.fromKey)?.id;
+        const toId = artifactIdByKey.get(link.toKey)
+          ?? findArtifactByKey.get(wave.id, link.toKey)?.id;
+        if (!fromId || !toId) {
+          const unknown = !fromId ? link.fromKey : link.toKey;
+          throw waveError("INVALID_LINK", `Link '${link.relation}' references unknown artifact key '${unknown}'`);
         }
         insertLink.run(randomUUID(), wave.id, runId, fromId, toId, link.relation, timestamp);
       }

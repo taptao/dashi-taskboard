@@ -128,9 +128,10 @@ function wavePrompt({ wave, stream, items, previousArtifacts }) {
     }
   }
   if (previousArtifacts.length > 0) {
-    lines.push("", "Prior artifacts of this Stream (search with wave_search_artifacts):");
+    lines.push("", "Prior artifacts of this Stream (search with wave_search_artifacts; link to them with their clientKey):");
     for (const artifact of previousArtifacts.slice(-10)) {
-      lines.push(`- [${artifact.stage}/${artifact.kind}] ${artifact.title ?? artifact.id}`);
+      const key = artifact.clientKey ? ` (${artifact.clientKey})` : "";
+      lines.push(`- [${artifact.stage}/${artifact.kind}] ${artifact.title ?? artifact.id}${key}`);
     }
   }
   return lines.join("\n");
