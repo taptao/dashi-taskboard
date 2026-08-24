@@ -7,6 +7,7 @@ import {
 } from "./domain.mjs";
 import { normalizeManualInput } from "./input-providers/manual.mjs";
 import { pullRssInputs } from "./input-providers/rss.mjs";
+import { pullTavilyInputs } from "./input-providers/tavily.mjs";
 
 function waveError(code, message) {
   const error = new Error(message);
@@ -240,6 +241,13 @@ export class WaveService {
     const provider = wave.policy.provider;
     if (provider.type === "rss") {
       return pullRssInputs({ sourceUrl: provider.sourceUrl, now: isoNow(this.now) });
+    }
+    if (provider.type === "tavily") {
+      return pullTavilyInputs({
+        query: provider.query,
+        days: provider.days ?? null,
+        now: isoNow(this.now),
+      });
     }
     throw new Error(`Wave provider '${provider.type}' is not supported`);
   }

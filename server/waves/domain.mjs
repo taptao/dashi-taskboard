@@ -79,13 +79,13 @@ export function normalizeWavePolicy(value = {}) {
   if (value.version !== undefined && value.version !== 1) {
     throw new Error("policy.version must be 1");
   }
-  rejectUnknownKeys(provider, ["type", "sourceUrl"], "policy.provider");
+  rejectUnknownKeys(provider, ["type", "sourceUrl", "query", "days"], "policy.provider");
   const providerType = provider.type ?? POLICY_DEFAULTS.provider.type;
   if (providerType === "manual" && Object.keys(provider).length > 1) {
     throw new Error("manual provider takes no extra fields");
   }
-  if (!["manual", "rss"].includes(providerType)) {
-    throw new Error("policy.provider.type must be 'manual' or 'rss'");
+  if (!["manual", "rss", "tavily"].includes(providerType)) {
+    throw new Error("policy.provider.type must be 'manual', 'rss' or 'tavily'");
   }
   if (providerType === "rss") {
     if (typeof provider.sourceUrl !== "string" || !provider.sourceUrl.trim()) {
@@ -95,6 +95,16 @@ export function normalizeWavePolicy(value = {}) {
       new URL(provider.sourceUrl);
     } catch {
       throw new Error("RSS provider sourceUrl must be a URL");
+    }
+  }
+  if (providerType === "tavily") {
+    if (typeof provider.query !== "string" || !provider.query.trim()) {
+      throw new Error("Tavily provider requires a query");
+    }
+    if (provider.days !== undefined && (
+      !Number.isInteger(provider.days) || provider.days < 1 || provider.days > 30
+    )) {
+      throw new Error("Tavily provider days must be an integer between 1 and 30");
     }
   }
   rejectUnknownKeys(executor, ["type", "model", "reasoningEffort", "sandbox"], "policy.executor");
@@ -120,6 +130,9 @@ export function normalizeWavePolicy(value = {}) {
     provider: {
       type: providerType,
       ...(providerType === "rss" ? { sourceUrl: provider.sourceUrl } : {}),
+      ...(providerType === "tavily"
+        ? { query: provider.query, ...(provider.days !== undefined ? { days: provider.days } : {}) }
+        : {}),
     },
     executor: {
       type: executorType,

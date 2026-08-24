@@ -37,7 +37,7 @@ function hasExactKeys(value, expected) {
     === expected.slice().sort().join("\0");
 }
 
-function parseCandidateAnalysis(message) {
+export function parseCandidateAnalysis(message) {
   let value;
   try {
     value = JSON.parse(message.trim());
@@ -154,7 +154,7 @@ function compactEvidence(evidence) {
   };
 }
 
-function buildReviewPrompt({ task, wave, candidates, evidence }, skillPath) {
+export function buildReviewPrompt({ task, wave, candidates, evidence }, skillPath) {
   const payload = {
     objective: wave.objective,
     task: {

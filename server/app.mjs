@@ -1758,6 +1758,7 @@ export function createTaskboardServer(options = {}) {
       apiKey: deepseekApiKey,
       model: process.env.DEEPSEEK_MODEL ?? "deepseek-v4-flash",
       skillPath: resolved.skillPath,
+      ...(coffeeCatalog ? { adapter: coffeeCatalog } : {}),
     });
   }
   const waves = new WaveService({
@@ -2615,7 +2616,11 @@ export function createTaskboardServer(options = {}) {
             return sendJson(response, 200, { artifacts: database.waves.listArtifacts(waveId) });
           }
           if (resource === "inputs") {
-            if (request.method !== "POST") return methodNotAllowed(response, ["POST"]);
+            if (request.method === "GET") {
+              waves.getWave(waveId);
+              return sendJson(response, 200, { items: database.waves.listIngressItems(waveId) });
+            }
+            if (request.method !== "POST") return methodNotAllowed(response, ["GET", "POST"]);
             return sendJson(response, 201, waves.ingest(waveId, parseWaveInput(await readJson(request))));
           }
           if (request.method !== "POST") return methodNotAllowed(response, ["POST"]);

@@ -443,6 +443,14 @@ export class WaveStore {
     return { inserted };
   }
 
+  listIngressItems(waveId) {
+    const rows = this.database.prepare(`
+      SELECT *, rowid AS sequence FROM wave_ingress_items
+      WHERE wave_id = ? ORDER BY rowid
+    `).all(waveId);
+    return rows.map(ingressFromRow);
+  }
+
   listPendingIngress(waveId, cursor, limit) {
     const safeLimit = Math.max(1, Math.min(Number.isInteger(limit) ? limit : 20, 100));
     const sequence = cursor?.sequence ?? null;
