@@ -6,7 +6,9 @@ import type {
   WaveArtifact,
   WaveCreateInput,
   WaveIngressItem,
+  WaveRecipe,
   WaveRun,
+  WaveSource,
 } from "./types";
 
 export async function listTaskWaves(taskId: string, signal?: AbortSignal): Promise<Wave[]> {
@@ -126,6 +128,38 @@ export async function listWaveRuns(waveId: string, signal?: AbortSignal): Promis
     { signal },
   );
   return data.runs;
+}
+
+export async function listWaveSources(signal?: AbortSignal): Promise<WaveSource[]> {
+  const data = await requestTaskboard<{ sources: WaveSource[] }>(
+    "/api/wave-sources",
+    { signal },
+  );
+  return data.sources;
+}
+
+export async function createWaveSource(
+  input: { name: string; type: "rss" | "tavily"; config: Record<string, unknown> },
+): Promise<WaveSource> {
+  const data = await requestTaskboard<{ source: WaveSource }>("/api/wave-sources", {
+    method: "POST",
+    body: JSON.stringify(input),
+  });
+  return data.source;
+}
+
+export async function removeWaveSource(sourceId: string): Promise<void> {
+  await requestTaskboard(`/api/wave-sources/${encodeURIComponent(sourceId)}`, {
+    method: "DELETE",
+  });
+}
+
+export async function listRecipes(signal?: AbortSignal): Promise<WaveRecipe[]> {
+  const data = await requestTaskboard<{ recipes: WaveRecipe[] }>(
+    "/api/recipes",
+    { signal },
+  );
+  return data.recipes;
 }
 
 export async function listWaveInputs(waveId: string, signal?: AbortSignal): Promise<WaveIngressItem[]> {

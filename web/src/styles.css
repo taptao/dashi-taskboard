@@ -11816,3 +11816,65 @@ kbd {
   gap: 6px;
   flex-wrap: wrap;
 }
+
+.wave-sources {
+  margin: 8px 0;
+  font-size: 13px;
+}
+
+.wave-sources summary {
+  cursor: pointer;
+  color: var(--text-secondary);
+}
+
+.wave-sources ul {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.wave-source-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  border: var(--border-hairline) solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+
+.wave-source-name {
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.wave-source-config {
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 300px;
+}
+
+.wave-source-item .button {
+  margin-left: auto;
+}
+
+.wave-source-form {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 6px 0;
+}
+
+.wave-source-ref {
+  max-width: 220px;
+}
+
+.wave-sources-manager {
+  margin: 4px 0 8px;
+}

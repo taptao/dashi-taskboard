@@ -7,10 +7,12 @@ import {
   createTaskWave,
   getWave,
   updateWave,
+  listRecipes,
   listTaskWaves,
   listWaveArtifacts,
   listWaveInputs,
   listWaveRuns,
+  listWaveSources,
   pauseWave,
   rejectWave,
   resumeWave,
@@ -18,6 +20,7 @@ import {
   submitCoffeeDecision as submitCoffeeDecisionRequest,
 } from "./api";
 import { CoffeeReviewArtifact } from "./CoffeeReviewArtifact";
+import { WaveSources } from "./WaveSources";
 import { AUTOMATION_MODELS } from "../../../shared/taskboard-automation-options.mjs";
 import { waveStatusLabel } from "./WaveSummary";
 import type {
@@ -29,6 +32,8 @@ import type {
   WaveDecision,
   WaveIngressItem,
   WavePolicyInput,
+  WaveRecipe,
+  WaveSource,
   WaveReviewStatus,
   WaveRun,
   WaveRunStatus,
@@ -151,10 +156,11 @@ function providerLabelForProvider(
 
 interface SourceDraft {
   id: string;
-  type: "manual" | "rss" | "tavily";
+  type: "manual" | "rss" | "tavily" | "ref";
   sourceUrl: string;
   query: string;
   days: string;
+  refId: string;
 }
 
 function relativeTime(value: string, locale: string): string {
@@ -191,10 +197,13 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
   const [busy, setBusy] = useState<string | null>(null);
   const [objective, setObjective] = useState("");
   const [waveKind, setWaveKind] = useState<"research" | "execution" | "coffee-review">("research");
-  const [executorType, setExecutorType] = useState<"local" | "codex-research" | "codex-task" | "deepseek">("local");
+  const [executorType, setExecutorType] = useState<"local" | "codex-research" | "codex-task" | "deepseek" | "recipe">("local");
+  const [recipeId, setRecipeId] = useState("");
+  const [recipes, setRecipes] = useState<WaveRecipe[]>([]);
+  const [registeredSources, setRegisteredSources] = useState<WaveSource[]>([]);
   const [cadenceChoice, setCadenceChoice] = useState<"manual" | "cron" | (typeof CADENCE_OPTIONS)[number]>("manual");
   const [cronExpr, setCronExpr] = useState("");
-  const [sources, setSources] = useState<SourceDraft[]>([{ id: "source-0", type: "manual", sourceUrl: "", query: "", days: "" }]);
+  const [sources, setSources] = useState<SourceDraft[]>([{ id: "source-0", type: "manual", sourceUrl: "", query: "", days: "", refId: "" }]);
   const [outputPath, setOutputPath] = useState("");
   const [rejecting, setRejecting] = useState(false);
   const [rejectReason, setRejectReason] = useState("");
@@ -208,6 +217,24 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
   const canCreateNext = !task.activeWave && wave !== null
     && (wave.status === "completed" || wave.status === "canceled")
     && !creatingNext;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void Promise.all([
+      listRecipes(controller.signal),
+      listWaveSources(controller.signal),
+    ]).then(
+      ([nextRecipes, nextSources]) => {
+        setRecipes(nextRecipes);
+        setRegisteredSources(nextSources);
+      },
+      (error) => {
+        if ((error as Error).name === "AbortError") return;
+        onError(messageFor(error));
+      },
+    );
+    return () => controller.abort();
+  }, [onError]);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -278,13 +305,15 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
         .filter((source) => source.type !== "manual")
         .map((source) => source.type === "rss"
           ? { type: "rss" as const, sourceUrl: source.sourceUrl.trim() }
-          : {
-            type: "tavily" as const,
-            query: source.query.trim(),
-            ...(Number.isInteger(Number(source.days)) && Number(source.days) > 0
-              ? { days: Number(source.days) }
-              : {}),
-          });
+          : source.type === "ref"
+            ? { type: "ref" as const, id: source.refId }
+            : {
+              type: "tavily" as const,
+              query: source.query.trim(),
+              ...(Number.isInteger(Number(source.days)) && Number(source.days) > 0
+                ? { days: Number(source.days) }
+                : {}),
+            });
       const policy: WavePolicyInput = {
         ...(providers.length > 0 ? { provider: providers } : {}),
         ...(outputPath.trim() ? { output: { type: "file" as const, path: outputPath.trim(), format: "jsonl" as const } } : {}),
@@ -292,13 +321,15 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
           ? { type: "local" as const }
           : executorType === "deepseek"
             ? { type: "deepseek" as const, model: null, reasoningEffort: null }
-            : {
-              type: (executorType === "codex-task" ? "codex-task" : "codex-research") as
-                | "codex-research"
-                | "codex-task",
-              model: waveDefaults.model,
-              reasoningEffort: waveDefaults.reasoningEffort,
-            },
+            : executorType === "recipe"
+              ? { type: "recipe" as const, recipeId }
+              : {
+                type: (executorType === "codex-task" ? "codex-task" : "codex-research") as
+                  | "codex-research"
+                  | "codex-task",
+                model: waveDefaults.model,
+                reasoningEffort: waveDefaults.reasoningEffort,
+              },
       };
       const result = await createTaskWave(task.id, {
         kind: waveKind,
@@ -417,6 +448,7 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
                 const value = event.target.value;
                 setExecutorType(
                   value === "codex-research" || value === "codex-task" || value === "deepseek"
+                    || value === "recipe"
                     ? value
                     : "local",
                 );
@@ -432,7 +464,20 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
               {waveKind === "execution" && (
                 <option value="codex-task">{text("Codex 执行", "Codex task")}</option>
               )}
+              <option value="recipe">{text("配方执行", "Recipe")}</option>
             </select>
+            {executorType === "recipe" && (
+              <select
+                value={recipeId}
+                aria-label={text("配方", "Recipe")}
+                onChange={(event) => setRecipeId(event.target.value)}
+              >
+                <option value="">{text("选择配方…", "Choose recipe…")}</option>
+                {recipes.map((recipe) => (
+                  <option key={recipe.id} value={recipe.id}>{recipe.title}</option>
+                ))}
+              </select>
+            )}
             <select
               value={cadenceChoice}
               aria-label={text("推进节奏", "Cadence")}
@@ -468,6 +513,7 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
                   aria-label={text("数据源", "Source")}
                   onChange={(event) => {
                     const type = event.target.value === "rss" || event.target.value === "tavily"
+                      || event.target.value === "ref"
                       ? event.target.value
                       : "manual";
                     setSources((current) => current.map((item, i) => (
@@ -478,6 +524,7 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
                   <option value="manual">{text("手动输入", "Manual input")}</option>
                   <option value="rss">RSS</option>
                   <option value="tavily">Tavily 搜索</option>
+                  <option value="ref">{text("已注册源", "Registered source")}</option>
                 </select>
                 {source.type === "rss" && (
                   <input
@@ -526,6 +573,26 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
                     />
                   </>
                 )}
+                {source.type === "ref" && (
+                  <select
+                    className="wave-source-ref"
+                    value={source.refId}
+                    aria-label={text("已注册源", "Registered source")}
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setSources((current) => current.map((item, i) => (
+                        i === index ? { ...item, refId: value } : item
+                      )));
+                    }}
+                  >
+                    <option value="">{text("选择源…", "Choose source…")}</option>
+                    {registeredSources.map((registered) => (
+                      <option key={registered.id} value={registered.id}>
+                        {registered.name}（{registered.type}）
+                      </option>
+                    ))}
+                  </select>
+                )}
                 <button
                   className="button secondary"
                   type="button"
@@ -543,7 +610,7 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
               disabled={busy !== null || sources.length >= 5}
               onClick={() => setSources((current) => [
                 ...current,
-                { id: `source-${Date.now()}-${current.length}`, type: "manual", sourceUrl: "", query: "", days: "" },
+                { id: `source-${Date.now()}-${current.length}`, type: "manual", sourceUrl: "", query: "", days: "", refId: "" },
               ])}
             >
               {text("添加数据源", "Add source")}
@@ -570,9 +637,11 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
             type="submit"
             disabled={!objective.trim() || busy === "create"
               || (cadenceChoice === "cron" && !cronExpr.trim())
+              || (executorType === "recipe" && !recipeId)
               || sources.some((source) => (
                 (source.type === "rss" && !source.sourceUrl.trim())
                 || (source.type === "tavily" && !source.query.trim())
+                || (source.type === "ref" && !source.refId)
               ))}
           >
             {busy === "create"
@@ -590,7 +659,13 @@ export function WavePanel({ task, waveDefaults, onRefreshTask, onError }: WavePa
             </button>
           )}
         </form>
-      ) : wave && (
+      ) : null}
+      {showCreateForm && (
+        <div className="wave-sources-manager">
+          <WaveSources onError={(message) => onError(message ? [message, message] : null)} />
+        </div>
+      )}
+      {wave && (
         <div className="wave-current">
           <p className="wave-objective">{wave.objective}</p>
           <div className="wave-meta">

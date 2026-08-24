@@ -46,7 +46,23 @@ export type WaveCadence =
 export type WaveProvider =
   | { type: "manual" }
   | { type: "rss"; sourceUrl: string }
-  | { type: "tavily"; query: string; days?: number };
+  | { type: "tavily"; query: string; days?: number }
+  | { type: "ref"; id: string };
+
+export interface WaveSource {
+  id: string;
+  name: string;
+  type: "rss" | "tavily";
+  config: { sourceUrl?: string; query?: string; days?: number };
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WaveRecipe {
+  id: string;
+  title: string;
+  description: string | null;
+}
 
 export interface WavePolicy {
   version: 1;
@@ -61,6 +77,12 @@ export interface WavePolicy {
     type: "codex-task";
     model: string | null;
     reasoningEffort: string | null;
+    sandbox: "workspace-write";
+  } | {
+    type: "recipe";
+    recipeId: string;
+    model: null;
+    reasoningEffort: null;
     sandbox: "workspace-write";
   };
   limits: {
@@ -132,9 +154,10 @@ export interface WavePolicyInput {
   provider?: WaveProvider[];
   output?: { type: "file"; path: string; format: "jsonl" };
   executor?: {
-    type: "local" | "codex-research" | "codex-task" | "coffee-review" | "deepseek";
+    type: "local" | "codex-research" | "codex-task" | "coffee-review" | "deepseek" | "recipe";
     model?: string | null;
     reasoningEffort?: string | null;
+    recipeId?: string;
   };
 }
 
