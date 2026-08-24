@@ -76,6 +76,11 @@ Wave Workspace 不是聊天机器人，也不是通用自动化平台。它聚�
 用户可以在 Workspace 级管理跨项目来源，也可以在 Project 级维护专属主题和判断标准。
 两者使用相同的 Stage、Wave、Artifact 和 Gate 机制，不建设两套产品。
 
+产品不假设用户在开始时已经知道重点。真实起点是线索而不是主题：上游材料先进入
+Workspace 的线索池（Clue Inbox），在未绑定任何主题的状态下积累；线索池经过发现
+与聚类，浮现出候选主题；用户确认候选主题后，Stream 才诞生，其长期目标从候选
+主题继承。因此"创建 Stream"是加工的结果，不是预先声明的输入。
+
 ## 3. 为什么当前 Flow 与 Wave 不成立
 
 当前实现已经保存 Wave、Run、Ingress 和 Artifact，但产品表达仍然以内部运行结构为中心：
@@ -136,6 +141,7 @@ Wave Workspace 不是聊天机器人，也不是通用自动化平台。它聚�
 ```text
 Workspace
 ├── Shared Sources
+├── Clue Inbox（线索池：未绑定主题的材料与候选主题）
 ├── Workspace Streams
 └── Projects
     ├── Project Sources
@@ -150,8 +156,15 @@ Workspace
 
 ### 5.1 Workspace
 
-Workspace 是一个组织或个人的长期信息环境。它管理共享来源、跨项目 Inbox、运行总览和
-需要人工处理的 Gate。Workspace 可以直接承载尚未归属项目的 Stream。
+Workspace 是一个组织或个人的长期信息环境。它管理共享来源、跨项目 Inbox（线索池）、
+运行总览和需要人工处理的 Gate。Workspace 可以直接承载尚未归属项目的 Stream。
+
+Workspace 是产品的真正起点，它直接承载"什么都还不清楚"的状态：上游材料先进入
+线索池，不绑定任何主题；线索池定期运行发现波，通过聚类与主题提取产出候选主题
+Artifact；用户确认一个候选主题后，Stream 才诞生，其长期目标从候选主题继承。
+线索池不是新的核心概念——候选主题是 Artifact，"成立为 Stream"是 Gate 决定，线索池
+只是 Workspace 的 Inbox 状态。线索池阶段的产物在 Stream 诞生前先挂在 Workspace，
+Stream 成立后继承其来源关系。
 
 ### 5.2 Project
 
@@ -160,8 +173,10 @@ Project 不是执行流程的必要前提：早期信号可以先存在 Workspac
 
 ### 5.3 Stream
 
-Stream 是一个长期被维护的主题流，例如“咖啡用户需求”“Taskboard 产品机会”或“竞品
-变化”。它拥有稳定阶段和连续 Wave。Stream 比 Idea 更早出现，也比单个 Task 活得更久。
+Stream 是一个长期被维护的主题流，例如”咖啡用户需求””Taskboard 产品机会”或”竞品
+变化”。它拥有稳定阶段和连续 Wave。Stream 比 Idea 更早出现，也比单个 Task 活得更久；
+但它不是产品的起点——Stream 由线索池中确认的候选主题诞生，因此比”用户知道自己
+关注什么”更晚出现。
 
 ### 5.4 Stage
 
@@ -619,7 +634,7 @@ Wave 的输入快照、Run 状态和已完成 Artifact 必须落库。服务重�
 
 第一版配置一个 Stream 只需要：
 
-1. 名称和长期目标；
+1. 名称和长期目标（在真实入口中，二者从确认的候选主题继承，不需要从头手填）；
 2. 选择 Workspace 或 Project；
 3. 选择数据源；
 4. 为五个固定 Stage 选择默认或自定义目标；
@@ -631,6 +646,10 @@ Wave 的输入快照、Run 状态和已完成 Artifact 必须落库。服务重�
 或 DSL。
 
 ## 14. 第一版范围
+
+第一版直接以"Project 中创建 Stream"作为简化入口，证明 Stream 之后的收敛主路径；
+线索池 → 候选主题 → Stream 诞生的真实入口属于后续工作。第一版允许直接创建
+Stream，不等于产品假设用户在开始时已明确主题。
 
 第一版只证明一条完整而真实的主路径：
 
@@ -664,6 +683,7 @@ Project 中创建 Stream
 第一版不包括：
 
 - 自定义阶段和自由连线；
+- 线索池与候选主题发现（Stream 从材料中诞生，而不是先声明 Stream）；
 - 通用多 Agent 系统；
 - 聊天渠道和消息网关；
 - 插件市场；
@@ -713,6 +733,8 @@ Project 中创建 Stream
 3. 至少三个外部来源需要同类认证后，才抽象 Provider 管理；
 4. 只有人工 Gate 成为明确瓶颈后，才讨论低风险自动批准；
 5. 只有单机调度无法满足真实负载后，才考虑独立 Runner 或消息队列；
-6. 不因“像 OpenClaw”而添加聊天、多 Agent、插件市场或 Gateway。
+6. 不因”像 OpenClaw”而添加聊天、多 Agent、插件市场或 Gateway；
+7. 只有真实使用证明”开始时不知道主题”是普遍起点、手动声明 Stream 成为摩擦后，
+   才建设线索池与候选主题发现；在此之前保留直接创建 Stream 的简化入口。
 
 目标始终是让信息持续向明确行动收敛，而不是建设一个能力最多的 Agent 平台。
