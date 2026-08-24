@@ -66,6 +66,7 @@ import { BoardCardDisplayMenu } from "./components/BoardCardDisplayMenu";
 import { DashboardView } from "./components/DashboardView";
 import { ProjectReadmeView } from "./components/ProjectReadmeView";
 import { IssueListView } from "./components/IssueListView";
+import { FlowView } from "./flows/FlowView";
 import { JiraConnectionDialog } from "./components/JiraConnectionDialog";
 import { OtherTasksPanel } from "./components/OtherTasksPanel";
 import {
@@ -145,7 +146,7 @@ import { createRevisionPoller, getRevisionPollingInterval } from "./revisionPoll
 
 type ConnectionState = "connecting" | "live" | "reconnecting";
 type Theme = "light" | "dark";
-type BoardView = "readme" | "dashboard" | "issues" | "list" | "gantt";
+type BoardView = "readme" | "dashboard" | "issues" | "list" | "gantt" | "flow";
 type DetailSourceScroll =
   | { projectId: string; view: "issues"; status: TaskStatus; scrollTop: number }
   | { projectId: string; view: "list"; scrollTop: number };
@@ -340,7 +341,7 @@ function readIssueActivityKeys(storageKey: string): Record<string, string> {
 
 function readProjectBoardView(projectId: string): BoardView {
   const view = taskboardStorage.getItem(`${PROJECT_VIEW_KEY_PREFIX}${projectId}`);
-  return view === "readme" || view === "dashboard" || view === "list" || view === "gantt" || view === "issues"
+  return view === "readme" || view === "dashboard" || view === "list" || view === "gantt" || view === "issues" || view === "flow"
     ? view
     : "issues";
 }
@@ -3602,6 +3603,14 @@ export function App() {
                 {text("项目文档", "Project Docs")}
               </button>
             )}
+            <button
+              className={`view-tab${boardView === "flow" ? " active" : ""}`}
+              type="button"
+              aria-pressed={boardView === "flow"}
+              onClick={() => selectBoardView("flow")}
+            >
+              {text("Flow", "Flow")}
+            </button>
           </div>
           {(boardView === "issues" || boardView === "list" || boardView === "gantt") && <div className="toolbar-tools">
             <div className={`search-field${search ? " has-value" : ""}`} title={text("搜索议题 (/)", "Search issues (/)")}>
@@ -3823,6 +3832,8 @@ export function App() {
               onUpdate={updateTaskProperties}
             />
           </Suspense>
+        ) : boardView === "flow" ? (
+          <FlowView onOpenTask={openTaskDetail} onError={setActionError} />
         ) : (
           <div
             className={`issue-board-layout${otherTasksVisible ? " has-other-tasks" : ""}`}

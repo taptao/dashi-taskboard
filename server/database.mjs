@@ -4,6 +4,8 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { DEFAULT_LABEL_NAMES, JIRA_PROJECT_ID } from "../shared/domain.mjs";
+import { FlowStore } from "./flows/store.mjs";
+import { builtinFlowDefinitions } from "./flows/definitions.mjs";
 import { WaveStore } from "./waves/store.mjs";
 
 const DEFAULT_PROJECT_LABELS_JSON = JSON.stringify(DEFAULT_LABEL_NAMES);
@@ -421,6 +423,11 @@ export class TaskboardDatabase {
     this.database = new DatabaseSync(filename);
     this.database.exec("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;");
     this.#migrate();
+    this.flows = new FlowStore(this.database);
+    this.flows.install();
+    for (const definition of builtinFlowDefinitions()) {
+      this.flows.registerDefinition(definition);
+    }
     this.waves = new WaveStore(this.database);
     this.waves.install();
     this.waves.recoverInterruptedRuns(new Date().toISOString());

@@ -29,6 +29,14 @@ import {
   isLocalCompanionRoute,
 } from "./cloud-proxy.mjs";
 import { ApiError, TaskboardDatabase } from "./database.mjs";
+import {
+  RESEARCH_EXECUTION_FLOW_ID,
+  RESEARCH_EXECUTION_VERSION,
+} from "./flows/definitions.mjs";
+import { WaveFlowRecorder } from "./flows/adapters/wave.mjs";
+import { FlowQueryService } from "./flows/query-service.mjs";
+import { FeishuWebhookChannel } from "./flows/notifications/feishu-webhook.mjs";
+import { FeishuDispatcher } from "./flows/notifications/dispatcher.mjs";
 import { createJiraConfigStore } from "./jira-config.mjs";
 import { createJiraIntegration } from "./jira-integration.mjs";
 import { ProjectSummaryService } from "./project-summary.mjs";
@@ -1720,6 +1728,46 @@ export function createTaskboardServer(options = {}) {
   const routePrefix = resolved.instanceToken ? `/${resolved.instanceToken}` : "";
   const database = new TaskboardDatabase(resolved.databasePath);
   const events = new EventHub();
+  const flowNotificationsConfigured = String(
+    options.feishuNotifications ?? codexProcessEnvironment.CODEX_TASKBOARD_FEISHU_NOTIFICATIONS ?? "",
+  ).trim() === "true";
+  const feishuWebhookUrl = String(
+    options.feishuWebhookUrl ?? codexProcessEnvironment.CODEX_TASKBOARD_FEISHU_WEBHOOK_URL ?? "",
+  ).trim() || null;
+  const feishuWebhookSecret = String(
+    options.feishuWebhookSecret ?? codexProcessEnvironment.CODEX_TASKBOARD_FEISHU_WEBHOOK_SECRET ?? "",
+  ).trim() || "";
+  const flowExternalUrl = String(
+    options.externalUrl ?? codexProcessEnvironment.CODEX_TASKBOARD_EXTERNAL_URL ?? "",
+  ).trim() || null;
+  const flowRecorder = new WaveFlowRecorder({
+    store: database.flows,
+    flowId: RESEARCH_EXECUTION_FLOW_ID,
+    flowVersion: RESEARCH_EXECUTION_VERSION,
+    notificationsConfigured: flowNotificationsConfigured && Boolean(feishuWebhookUrl),
+    emit: (type, payload) => events.emit(type, payload),
+  });
+  database.waves.setFlowRecorder(flowRecorder);
+  const flowQuery = new FlowQueryService({
+    store: database.flows,
+    definitions: new Map([[RESEARCH_EXECUTION_FLOW_ID, {}]]),
+    getTask: (taskId) => database.getTask(taskId),
+    getWave: (waveId) => database.waves.getWave(waveId),
+    getRun: (runId) => database.waves.listRunsByRunId(runId),
+    getArtifact: (artifactId) => database.waves.getArtifact(artifactId),
+  });
+  let feishuDispatcher = null;
+  if (flowNotificationsConfigured && feishuWebhookUrl) {
+    const channel = new FeishuWebhookChannel({
+      webhookUrl: feishuWebhookUrl,
+      secret: feishuWebhookSecret,
+    });
+    feishuDispatcher = new FeishuDispatcher({
+      store: database.flows,
+      channel,
+      externalUrl: flowExternalUrl,
+    });
+  }
   const codexResearch = new CodexResearchExecutor({
     executable: resolved.codexExecutable,
     env: codexProcessEnvironment,
@@ -2165,10 +2213,14 @@ export function createTaskboardServer(options = {}) {
       }
       const isWaveRoute = pathname.startsWith("/api/waves/")
         || /^\/api\/tasks\/[^/]+\/waves$/.test(pathname);
+      const isFlowRoute = pathname.startsWith("/api/flows")
+        || pathname.startsWith("/api/flow-references/")
+        || pathname.startsWith("/api/flow-events/")
+        || pathname === "/api/notification-deliveries";
       const isWaveSourceRoute = pathname === "/api/recipes"
         || pathname === "/api/wave-sources"
         || /^\/api\/wave-sources\/[^/]+$/.test(pathname);
-      if (isWaveRoute || isWaveSourceRoute) assertLoopbackRequest(request);
+      if (isWaveRoute || isWaveSourceRoute || isFlowRoute) assertLoopbackRequest(request);
       const isMachineCapabilityRoute = pathname === "/api/meta"
         || pathname === "/api/device-workspaces"
         || /^\/api\/projects\/[^/]+\/development-contexts$/.test(pathname);
@@ -2716,6 +2768,78 @@ export function createTaskboardServer(options = {}) {
         if (request.method !== "DELETE") return methodNotAllowed(response, ["DELETE"]);
         const sourceId = decodeRouteSegment(waveSourceRoute[1], "Wave source id");
         return sendJson(response, 200, { deleted: await waveSources.remove(sourceId) });
+      }
+
+      const flowListRoute = pathname === "/api/flows";
+      if (flowListRoute) {
+        if (request.method !== "GET") return methodNotAllowed(response, ["GET"]);
+        assertNoQuery(url.searchParams, "Flow routes");
+        return sendJson(response, 200, { flows: flowQuery.listFlows() });
+      }
+
+      const flowViewRoute = pathname.match(/^\/api\/flows\/([^/]+)\/view$/);
+      if (flowViewRoute) {
+        if (request.method !== "GET") return methodNotAllowed(response, ["GET"]);
+        const flowId = decodeRouteSegment(flowViewRoute[1], "Flow id");
+        const version = url.searchParams.get("version");
+        const windowParam = url.searchParams.get("window");
+        const pulseId = url.searchParams.get("pulseId");
+        return sendJson(response, 200, flowQuery.getView({
+          flowId,
+          version: version === null ? null : Number(version),
+          windowHours: windowParam === null ? undefined : Number(windowParam),
+          pulseId: pulseId ?? undefined,
+        }));
+      }
+
+      const flowPulsesRoute = pathname.match(/^\/api\/flows\/([^/]+)\/pulses$/);
+      if (flowPulsesRoute) {
+        if (request.method !== "GET") return methodNotAllowed(response, ["GET"]);
+        const flowId = decodeRouteSegment(flowPulsesRoute[1], "Flow id");
+        const cursor = url.searchParams.get("cursor");
+        const limit = url.searchParams.get("limit");
+        return sendJson(response, 200, {
+          pulses: flowQuery.listPulses({
+            flowId,
+            cursor: cursor ?? undefined,
+            limit: limit === null ? undefined : Number(limit),
+          }),
+        });
+      }
+
+      const flowJourneyRoute = pathname.match(/^\/api\/flow-references\/([^/]+)\/([^/]+)\/journey$/);
+      if (flowJourneyRoute) {
+        if (request.method !== "GET") return methodNotAllowed(response, ["GET"]);
+        const refType = decodeRouteSegment(flowJourneyRoute[1], "Reference type");
+        const refId = decodeRouteSegment(flowJourneyRoute[2], "Reference id");
+        const pluginId = url.searchParams.get("pluginId") ?? "";
+        const direction = url.searchParams.get("direction") ?? "both";
+        const depth = Number(url.searchParams.get("depth") ?? "3");
+        return sendJson(response, 200, flowQuery.getJourney({ type: refType, id: refId, pluginId, direction, depth }));
+      }
+
+      const flowEventRoute = pathname.match(/^\/api\/flow-events\/([^/]+)$/);
+      if (flowEventRoute) {
+        if (request.method !== "GET") return methodNotAllowed(response, ["GET"]);
+        assertNoQuery(url.searchParams, "Flow event route");
+        const eventId = decodeRouteSegment(flowEventRoute[1], "Flow event id");
+        const event = flowQuery.getEvent(eventId);
+        if (!event) throw new ApiError(404, "FLOW_EVENT_NOT_FOUND", `Flow event '${eventId}' does not exist`);
+        return sendJson(response, 200, { event });
+      }
+
+      if (pathname === "/api/notification-deliveries") {
+        if (request.method !== "GET") return methodNotAllowed(response, ["GET"]);
+        const status = url.searchParams.get("status");
+        const cursor = url.searchParams.get("cursor");
+        const limit = url.searchParams.get("limit");
+        return sendJson(response, 200, {
+          deliveries: flowQuery.listDeliveries({
+            status: status ?? undefined,
+            cursor: cursor ?? undefined,
+            limit: limit === null ? undefined : Number(limit),
+          }),
+        });
       }
 
 
@@ -3493,6 +3617,7 @@ export function createTaskboardServer(options = {}) {
       });
       listening = true;
       scheduler.start();
+      if (feishuDispatcher) feishuDispatcher.start();
       if (coffeeReviewService) {
         void coffeeReviewService.resumePendingDecisions().catch((error) => {
           console.error("Coffee decision recovery failed:", error);
@@ -3502,6 +3627,7 @@ export function createTaskboardServer(options = {}) {
     },
     async close() {
       scheduler.stop();
+      if (feishuDispatcher) feishuDispatcher.stop();
       const serverClosed = listening
         ? new Promise((resolve, reject) => {
             server.close((error) => error ? reject(error) : resolve());

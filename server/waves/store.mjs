@@ -108,8 +108,13 @@ function requireStatus(value, allowed, name) {
 }
 
 export class WaveStore {
-  constructor(database) {
+  constructor(database, { flowRecorder = null } = {}) {
     this.database = database;
+    this.flowRecorder = flowRecorder;
+  }
+
+  setFlowRecorder(flowRecorder) {
+    this.flowRecorder = flowRecorder;
   }
 
   install() {
@@ -370,6 +375,20 @@ export class WaveStore {
     `).all(waveId).map(runFromRow);
   }
 
+  listRunsByRunId(runId) {
+    const row = this.database.prepare(`
+      SELECT * FROM wave_runs WHERE id = ?
+    `).get(runId);
+    return row ? runFromRow(row) : null;
+  }
+
+  getArtifact(artifactId) {
+    const row = this.database.prepare(`
+      SELECT * FROM wave_artifacts WHERE id = ?
+    `).get(artifactId);
+    return row ? artifactFromRow(row) : null;
+  }
+
   listArtifacts(waveId) {
     return this.database.prepare(`
       SELECT * FROM wave_artifacts WHERE wave_id = ? ORDER BY created_at DESC, id DESC
@@ -414,11 +433,13 @@ export class WaveStore {
     if (!Array.isArray(items)) throw new Error("items must be an array");
     const timestamp = now();
     let inserted = 0;
+    const insertedItems = [];
     this.database.exec("BEGIN IMMEDIATE");
     try {
       if (!this.database.prepare("SELECT 1 FROM task_waves WHERE id = ?").get(waveId)) {
         throw waveError("WAVE_NOT_FOUND", `Wave '${waveId}' does not exist`);
       }
+      const wave = this.database.prepare("SELECT * FROM task_waves WHERE id = ?").get(waveId);
       const insert = this.database.prepare(`
         INSERT INTO wave_ingress_items (
           id, wave_id, provider, external_id, dedupe_key, observed_at, title, body,
@@ -428,16 +449,36 @@ export class WaveStore {
       `);
       for (const item of items) {
         if (!item || typeof item !== "object") throw new Error("Ingress item must be an object");
+        const itemId = randomUUID();
         const result = insert.run(
-          randomUUID(), waveId, item.provider, item.externalId ?? null, item.dedupeKey,
+          itemId, waveId, item.provider, item.externalId ?? null, item.dedupeKey,
           item.observedAt, item.title, item.body ?? null, item.sourceUrl ?? null,
           json(item.tags ?? []), json(item.metadata ?? {}), item.contentHash, timestamp,
         );
         inserted += Number(result.changes);
+        if (Number(result.changes) > 0) {
+          insertedItems.push({
+            id: itemId,
+            provider: item.provider,
+            dedupeKey: item.dedupeKey,
+            observedAt: item.observedAt,
+            title: item.title,
+            body: item.body ?? null,
+            sourceUrl: item.sourceUrl ?? null,
+            tags: item.tags ?? [],
+            metadata: item.metadata ?? {},
+            contentHash: item.contentHash,
+          });
+        }
+      }
+      if (this.flowRecorder) {
+        this.flowRecorder.recordIngest({ wave, items: insertedItems, timestamp });
       }
       this.database.exec("COMMIT");
+      this.flowRecorder?.flushEmit();
     } catch (error) {
       this.database.exec("ROLLBACK");
+      this.flowRecorder?.clearPending();
       throw error;
     }
     return { inserted };
@@ -516,9 +557,18 @@ export class WaveStore {
           WHERE id = ? AND status = 'todo'
         `).run(timestamp, wave.task_id);
       }
+      if (this.flowRecorder) {
+        this.flowRecorder.recordClaimRun({
+          wave,
+          run: { id: runId, trigger },
+          timestamp,
+        });
+      }
       this.database.exec("COMMIT");
+      this.flowRecorder?.flushEmit();
     } catch (error) {
       this.database.exec("ROLLBACK");
+      this.flowRecorder?.clearPending();
       throw error;
     }
     return runFromRow(this.database.prepare("SELECT * FROM wave_runs WHERE id = ?").get(runId));
@@ -547,11 +597,21 @@ export class WaveStore {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(wave_id, kind, content_hash) DO NOTHING
       `);
+      const insertedArtifacts = [];
       for (const artifact of artifacts) {
-        insertArtifact.run(
-          randomUUID(), wave.id, runId, artifact.kind, json(artifact.content),
+        const artifactId = randomUUID();
+        const result = insertArtifact.run(
+          artifactId, wave.id, runId, artifact.kind, json(artifact.content),
           artifact.externalUrl ?? null, artifact.contentHash, timestamp,
         );
+        if (Number(result.changes) > 0) {
+          insertedArtifacts.push({
+            id: artifactId,
+            kind: artifact.kind,
+            content: artifact.content,
+            contentHash: artifact.contentHash,
+          });
+        }
       }
       this.database.prepare(`
         UPDATE task_waves
@@ -582,9 +642,24 @@ export class WaveStore {
           WHERE id = ? AND status = 'in_progress'
         `).run(timestamp, task.id);
       }
+      if (this.flowRecorder) {
+        this.flowRecorder.recordFinishRun({
+          wave,
+          run: {
+            id: runId,
+            reviewStatus: outcome.reviewStatus,
+            summary,
+            decision,
+          },
+          artifacts: insertedArtifacts,
+          timestamp,
+        });
+      }
       this.database.exec("COMMIT");
+      this.flowRecorder?.flushEmit();
     } catch (error) {
       this.database.exec("ROLLBACK");
+      this.flowRecorder?.clearPending();
       throw error;
     }
     return runFromRow(this.database.prepare("SELECT * FROM wave_runs WHERE id = ?").get(runId));
@@ -765,9 +840,32 @@ export class WaveStore {
         }]),
         timestamp,
       );
+      if (this.flowRecorder) {
+        const proposalArtifacts = this.database.prepare(`
+          SELECT id, kind, content_json, content_hash FROM wave_artifacts
+          WHERE run_id = ? AND kind = 'proposal'
+        `).all(runId).map((row) => ({
+          id: row.id,
+          kind: row.kind,
+          content: row.content_json ? JSON.parse(row.content_json) : null,
+          contentHash: row.content_hash,
+        }));
+        this.flowRecorder.recordReview({
+          wave,
+          run: { id: runId, decision: run.decision },
+          task: outcome.taskStatus ? { ...task, status: outcome.taskStatus } : null,
+          taskVersion,
+          approved,
+          actor,
+          proposalArtifacts,
+          timestamp,
+        });
+      }
       this.database.exec("COMMIT");
+      this.flowRecorder?.flushEmit();
     } catch (error) {
       this.database.exec("ROLLBACK");
+      this.flowRecorder?.clearPending();
       throw error;
     }
     return {
