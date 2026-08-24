@@ -65,6 +65,7 @@ import type { AiChatOpenThreadRequest } from "./components/AiChat";
 import { BoardCardDisplayMenu } from "./components/BoardCardDisplayMenu";
 import { DashboardView } from "./components/DashboardView";
 import { ProjectReadmeView } from "./components/ProjectReadmeView";
+import { WaveWorkspaceView } from "./wave-workspace/WaveWorkspaceView";
 import { IssueListView } from "./components/IssueListView";
 import { JiraConnectionDialog } from "./components/JiraConnectionDialog";
 import { OtherTasksPanel } from "./components/OtherTasksPanel";
@@ -145,7 +146,7 @@ import { createRevisionPoller, getRevisionPollingInterval } from "./revisionPoll
 
 type ConnectionState = "connecting" | "live" | "reconnecting";
 type Theme = "light" | "dark";
-type BoardView = "readme" | "dashboard" | "issues" | "list" | "gantt";
+type BoardView = "readme" | "dashboard" | "issues" | "list" | "gantt" | "waves";
 type DetailSourceScroll =
   | { projectId: string; view: "issues"; status: TaskStatus; scrollTop: number }
   | { projectId: string; view: "list"; scrollTop: number };
@@ -340,7 +341,7 @@ function readIssueActivityKeys(storageKey: string): Record<string, string> {
 
 function readProjectBoardView(projectId: string): BoardView {
   const view = taskboardStorage.getItem(`${PROJECT_VIEW_KEY_PREFIX}${projectId}`);
-  return view === "readme" || view === "dashboard" || view === "list" || view === "gantt" || view === "issues"
+  return view === "readme" || view === "dashboard" || view === "list" || view === "gantt" || view === "issues" || view === "waves"
     ? view
     : "issues";
 }
@@ -3602,6 +3603,16 @@ export function App() {
                 {text("项目文档", "Project Docs")}
               </button>
             )}
+            {!isAllProjects && (
+              <button
+                className={`view-tab${boardView === "waves" ? " active" : ""}`}
+                type="button"
+                aria-pressed={boardView === "waves"}
+                onClick={() => selectBoardView("waves")}
+              >
+                {text("波次", "Waves")}
+              </button>
+            )}
           </div>
           {(boardView === "issues" || boardView === "list" || boardView === "gantt") && <div className="toolbar-tools">
             <div className={`search-field${search ? " has-value" : ""}`} title={text("搜索议题 (/)", "Search issues (/)")}>
@@ -3776,6 +3787,13 @@ export function App() {
               </button>
             </div>
           </div>
+        ) : boardView === "waves" && selectedProject ? (
+          <WaveWorkspaceView
+            key={selectedProjectId}
+            project={selectedProject}
+            onOpenTask={openTaskDetail}
+            onError={setActionError}
+          />
         ) : boardView === "readme" && selectedProject ? (
           <ProjectReadmeView
             key={selectedProjectId}
