@@ -41,6 +41,7 @@ import { CoffeeReviewExecutor } from "./waves/executors/coffee-review.mjs";
 import { CoffeeReviewService } from "./waves/coffee-review-service.mjs";
 import { CoffeeCatalogAdapter } from "./waves/extensions/coffee-catalog.mjs";
 import { DeepSeekExecutor } from "./waves/executors/deepseek.mjs";
+import { DeepSeekHarnessExecutor } from "./waves/executors/deepseek-harness.mjs";
 import { RecipeExecutor } from "./waves/executors/recipe.mjs";
 import { getRecipe, listRecipes, registerRecipe } from "./waves/recipes/registry.mjs";
 import "./waves/recipes/builtin.mjs";
@@ -562,6 +563,7 @@ function asWaveApiError(error) {
     || /task_waves_one_owner|UNIQUE constraint failed: task_waves\.task_id/.test(error?.message ?? "")) {
     return new ApiError(409, code ?? "WAVE_OWNERSHIP_CONFLICT", error.message);
   }
+  if (code === "HARNESS_UNAVAILABLE") return new ApiError(503, code, error.message);
   return new ApiError(400, code ?? "INVALID_WAVE_REQUEST", error instanceof Error ? error.message : "Invalid Wave request");
 }
 
@@ -1845,18 +1847,22 @@ export function createTaskboardServer(options = {}) {
       ...(coffeeCatalog ? { adapter: coffeeCatalog } : {}),
     });
   }
-  executors["deepseek-harness"] = {
-    // 临时验证执行器:等待 Headless Worker 通过 wave_finish 提交决策,
-    // Task 4 将替换为真实的 DeepSeek Harness worker 连接。
-    async execute({ runId, token }) {
-      console.log(`WAVE_VERIFY_TOKEN=${token ?? ""}`);
-      console.log(`WAVE_VERIFY_RUN=${runId}`);
-      const outcome = await harnessRunApi.waitForFinish(runId, 10 * 60_000);
-      return { decision: outcome.decision, summary: outcome.summary };
-    },
-    async interrupt() {},
-    async close() {},
-  };
+  const harnessRoot = String(process.env.DEEPSEEK_HARNESS_ROOT ?? "").trim();
+  const harnessWorkerDir = path.join(PROJECT_ROOT, "integrations", "deepseek-harness");
+  const harnessSessionRoot = process.env.WAVE_HARNESS_SESSION_ROOT
+    ?? path.join(resolved.dataDirectory, "wave-harness-sessions");
+  // Stream Wave 通过受限 DeepSeek Harness Headless Worker 执行:每个 Run 一个
+  // dsh-jsonrpc-agent 子进程,只暴露六个 wave_* 工具,回调用本机 internal API。
+  // Harness 未配置时 executor 抛 HARNESS_UNAVAILABLE,绝不静默回退到直连 API。
+  executors["deepseek-harness"] = new DeepSeekHarnessExecutor({
+    harnessRoot: harnessRoot || null,
+    workerDir: harnessWorkerDir,
+    sessionRoot: harnessSessionRoot,
+    callbackBaseUrl: `http://127.0.0.1:${resolvePort()}`,
+    apiKey: deepseekApiKey,
+    model: process.env.DSH_MODEL ?? "deepseek-v4-flash",
+    harnessRunApi,
+  });
   const waves = new WaveService({
     database,
     store: database.waves,
