@@ -19,11 +19,14 @@ Artifact、进行人工审批，但缺少一个更高层的视角来回答：
 - 输入和输出保存在哪里；
 - 当前停在何处，为什么等待或失败；
 - 最终结果如何反查到源头。
+- 每一轮推进处理了多少线索，又如何逐步演变成候选和 Task；
+- 所有已记录的业务变化是否已经通知到唯一的外部渠道。
 
 本设计新增只读的 **业务运行图（Flow Map）**。流程拓扑由插件以代码声明，
 用户不在界面编辑节点或连线。现有 Task、Wave、Executor 和外部业务系统继续
 负责真实执行；Flow 子系统只负责注册拓扑、记录跨模块运行事实、生成查询投影
-并展示运行情况。
+并展示运行情况。一次触发形成一个推进波次 `FlowPulse`，业务对象之间的演变形成
+显式 `FlowLineageLink`；所有持久化成功的 Flow Event 通过单一飞书渠道通知。
 
 核心原则：
 
@@ -56,7 +59,10 @@ Artifact、进行人工审批，但缺少一个更高层的视角来回答：
 4. 支持从全局图进入某个流程，再进入单次 Trace；
 5. 支持从 Trace 节点跳转到 Task、Wave、Run、Artifact 或外部对象；
 6. 插件缺失或升级后，历史 Trace 仍能阅读；
-7. 不改变没有接入 Flow 的现有 Task、Wave 和插件行为。
+7. 展示每个推进波次的输入、输出、收敛比例和实际处理路径；
+8. 展示线索、主题、候选、Artifact 与 Task 之间明确记录的演进关系；
+9. 每个有效 Flow Event 都能追踪其飞书通知是否成功；
+10. 不改变没有接入 Flow 的现有 Task、Wave 和插件行为。
 
 ### 2.3 非目标
 
@@ -70,7 +76,10 @@ Artifact、进行人工审批，但缺少一个更高层的视角来回答：
 - 通用消息队列；
 - 任意脚本节点；
 - 云端 D1 Flow 执行或跨设备统一调度；
-- 取代 Task 看板、Wave 状态机或插件领域数据库。
+- 取代 Task 看板、Wave 状态机或插件领域数据库；
+- 多通知渠道、通知规则编辑器或用户订阅系统；
+- 从飞书消息反向批准、拒绝或修改 Task；
+- 将 OpenClaw Gateway 作为 Taskboard 的运行依赖。
 
 ## 3. 真实操作路径
 
@@ -118,7 +127,35 @@ WaveService.ingest()/run()/approve()/reject()
 Flow 事件只在对应业务写入成功后记录。Flow 留痕失败不得回滚已经成功的外部
 系统调用；此类错误进入本地诊断日志并由 reconciliation 补录已知的本地事实。
 
-### 3.4 与当前代码的连接点
+### 3.4 用户查看一波波推进和演进路线
+
+```text
+定时、事件或人工动作触发一次业务处理
+  → FlowRecorder 创建或复用 FlowPulse
+  → 本轮所有 Event 写入相同 pulseId
+  → 插件明确写入 input → output 的 LineageLink
+  → GET /api/flows/:flowId/pulses 展示每轮投入、产出和收敛结果
+  → GET /api/flow-references/:type/:id/lineage 展示来源树和下游演进
+```
+
+可观察结果：用户既能看到“第几波处理了什么”，也能从一个 Task 反查它由哪些
+线索、主题、候选和人工决定演进而来。
+
+### 3.5 Flow 变化通知到飞书
+
+```text
+FlowStore 提交一个新的 Flow Event
+  → 同一事务创建 feishu delivery 记录
+  → FeishuNotificationDispatcher 读取 pending delivery
+  → FeishuWebhookChannel 渲染消息卡片并 POST 到唯一群机器人 webhook
+  → 成功后 delivery 标记 sent；失败则保留 failed 和错误摘要
+  → Flow 页面可查看该 Event 的通知状态
+```
+
+可观察结果：每个有效业务变化都对应一个可审计的飞书投递结果。飞书不可用不会
+回滚业务事实，也不会阻塞后续 Flow Event。
+
+### 3.6 与当前代码的连接点
 
 | 现有边界 | 当前文件 | Flow 接入方式 |
 | --- | --- | --- |
@@ -131,6 +168,7 @@ Flow 事件只在对应业务写入成功后记录。Flow 留痕失败不得回�
 | 外部扩展 | `server/waves/extensions/registry.mjs` | Extension 贡献外部节点和引用解析器 |
 | 实时更新 | `server/app.mjs` 中 EventHub/SSE | 增加 `flow.event.created` 等事件 |
 | 前端视图 | `web/src/App.tsx` | 增加并列的 `flow` 视图 |
+| 本地配置 | `~/.codex-taskboard.env` 加载链路 | 保存飞书 webhook 和签名密钥，不写数据库 |
 
 ## 4. 设计原则
 
@@ -168,7 +206,7 @@ Flow 状态全部由事件投影得出，不允许 Flow 页面直接修改 Task 
                             │ read-only HTTP + SSE
 ┌───────────────────────────┴────────────────────────────────┐
 │ FlowQueryService                                            │
-│ definitions + runtime projection + reference links          │
+│ definitions + pulse projection + lineage + reference links  │
 └──────────────▲───────────────────────────▲─────────────────┘
                │                           │
 ┌──────────────┴──────────────┐  ┌─────────┴────────────────┐
@@ -184,6 +222,11 @@ Flow 状态全部由事件投影得出，不允许 Flow 页面直接修改 Task 
 ┌──────────────┴──────────────┐  ┌─────────┴────────────────┐
 │ Taskboard 本地业务模块       │  │ 外部插件和业务系统        │
 └─────────────────────────────┘  └──────────────────────────┘
+
+FlowStore commit
+  → NotificationDispatcher
+  → FeishuWebhookChannel
+  → 单一飞书群
 ```
 
 模块边界建议：
@@ -196,6 +239,10 @@ server/flows/
   store.mjs               # SQLite 读写
   query-service.mjs       # 面向 UI 的只读查询
   reference-resolver.mjs  # 内部与外部引用链接
+  notifications/
+    dispatcher.mjs        # 投递 pending Flow Event
+    renderer.mjs          # Flow Event → 飞书卡片
+    feishu-webhook.mjs    # 唯一渠道适配器
   adapters/
     task.mjs
     wave.mjs
@@ -206,6 +253,8 @@ web/src/flows/
   types.ts
   FlowCatalog.tsx
   FlowMap.tsx
+  FlowPulseTimeline.tsx
+  FlowLineageGraph.tsx
   FlowTraceInspector.tsx
   layout.ts
 ```
@@ -342,6 +391,7 @@ type FlowEventType =
 interface FlowEvent {
   id: string;
   traceId: string;
+  pulseId: string;
   flowId: string;
   flowVersion: number;
   nodeId: string;
@@ -418,9 +468,84 @@ Reference 同时承担定位和有限证据快照：
 因此，删除 Task、Wave 或插件对象后，Trace 至少仍保留源头、处理配置、结果摘要、
 人工决定和最终目标；仍存在的 Artifact 或外部对象则可提供完整细节。
 
+### 7.5 Pulse：一次推进波次
+
+Trace 追踪一个业务对象，Pulse 则把同一次触发实际处理的多个对象和多个 Event
+组织在一起。例如一次定时采集得到 36 条线索，去重为 28 条，聚类为 7 个主题，
+形成 3 个候选并创建 1 个 Task，这些变化属于同一个 Pulse。
+
+```ts
+interface FlowPulse {
+  id: string;
+  flowId: string;
+  flowVersion: number;
+  trigger: {
+    type: "schedule" | "event" | "manual" | "upstream";
+    ref?: string;
+  };
+  status: "running" | "succeeded" | "failed" | "partial";
+  summary?: string;
+  startedAt: string;
+  finishedAt?: string;
+}
+```
+
+每个 Flow Event 增加 `pulseId`。Pulse 不拥有执行权，也不增加新的调度器：
+
+- Wave Run 使用 `wave-run:<runId>` 作为 Pulse 稳定键；
+- Recipe Run 使用所属 Wave Run 的同一 Pulse；
+- 外部批次使用插件提供的稳定 batch ID；
+- 单次人工动作没有上游批次时创建一个 manual Pulse；
+- 同一轮重试复用 Pulse，新一轮调度创建新 Pulse。
+
+Pulse 的输入数、输出数、节点计数和收敛比例从 Event 与 Lineage 投影，不作为新的
+事实字段重复维护。
+
+### 7.6 Lineage：对象演进关系
+
+Lineage 明确记录一个业务对象如何由另一个对象演变而来：
+
+```ts
+type FlowLineageRelation =
+  | "derived_from"
+  | "supports"
+  | "deduplicated_into"
+  | "grouped_into"
+  | "selected_as"
+  | "created_task"
+  | "produced"
+  | "revised";
+
+interface FlowLineageLink {
+  id: string;
+  flowId: string;
+  flowVersion: number;
+  pulseId: string;
+  eventId: string;
+  from: FlowReference;
+  to: FlowReference;
+  relation: FlowLineageRelation;
+  occurredAt: string;
+}
+```
+
+关系必须由知道业务语义的插件 Adapter 明确写入。Flow 核心不能把 Event 的所有
+输入和输出做笛卡尔积来猜测关系。例如：
+
+```text
+clue-17     --grouped_into--> topic-3
+clue-21     --supports-------> candidate-8
+candidate-8 --created_task---> TASK-12
+artifact-4  --supports-------> TASK-12
+```
+
+一个对象可以有多个上游，也可以产生多个下游。Lineage 是事实边，不是执行连线；
+拓扑中的 `FlowEdgeDefinition` 表示业务可能如何流动，Lineage 表示某次运行中具体
+对象实际上如何演进。
+
 ## 8. SQLite 数据设计
 
-第一版本地增加四张表：
+第一版本地增加七张表：
 
 ### 8.1 `flow_definitions`
 
@@ -437,7 +562,26 @@ CREATE TABLE flow_definitions (
 );
 ```
 
-### 8.2 `flow_traces`
+### 8.2 `flow_pulses`
+
+```sql
+CREATE TABLE flow_pulses (
+  id TEXT PRIMARY KEY,
+  flow_id TEXT NOT NULL,
+  flow_version INTEGER NOT NULL,
+  pulse_key TEXT NOT NULL,
+  trigger_json TEXT NOT NULL,
+  status TEXT NOT NULL,
+  summary TEXT,
+  started_at TEXT NOT NULL,
+  finished_at TEXT,
+  FOREIGN KEY (flow_id, flow_version)
+    REFERENCES flow_definitions(flow_id, flow_version),
+  UNIQUE (flow_id, pulse_key)
+);
+```
+
+### 8.3 `flow_traces`
 
 ```sql
 CREATE TABLE flow_traces (
@@ -457,12 +601,13 @@ CREATE TABLE flow_traces (
 );
 ```
 
-### 8.3 `flow_events`
+### 8.4 `flow_events`
 
 ```sql
 CREATE TABLE flow_events (
   id TEXT PRIMARY KEY,
   trace_id TEXT NOT NULL REFERENCES flow_traces(id) ON DELETE CASCADE,
+  pulse_id TEXT NOT NULL REFERENCES flow_pulses(id) ON DELETE RESTRICT,
   node_id TEXT NOT NULL,
   event_type TEXT NOT NULL,
   event_key TEXT NOT NULL,
@@ -476,7 +621,7 @@ CREATE TABLE flow_events (
 );
 ```
 
-### 8.4 `flow_trace_links`
+### 8.5 `flow_trace_links`
 
 ```sql
 CREATE TABLE flow_trace_links (
@@ -492,6 +637,49 @@ CREATE TABLE flow_trace_links (
 `flow_trace_links` 是由 Event 引用派生的查询索引，用于从 Task/Wave/外部对象快速
 反查 Trace。Reference 完整快照仍保存在 Event 中。
 
+### 8.6 `flow_lineage_links`
+
+```sql
+CREATE TABLE flow_lineage_links (
+  id TEXT PRIMARY KEY,
+  flow_id TEXT NOT NULL,
+  flow_version INTEGER NOT NULL,
+  pulse_id TEXT NOT NULL REFERENCES flow_pulses(id) ON DELETE RESTRICT,
+  event_id TEXT NOT NULL REFERENCES flow_events(id) ON DELETE CASCADE,
+  from_ref_json TEXT NOT NULL,
+  from_key TEXT NOT NULL,
+  to_ref_json TEXT NOT NULL,
+  to_key TEXT NOT NULL,
+  relation TEXT NOT NULL,
+  occurred_at TEXT NOT NULL,
+  UNIQUE (event_id, from_key, to_key, relation)
+);
+```
+
+`from_key` 和 `to_key` 是规范化 Reference 的查询键，例如
+`task:TASK_UUID` 或 `external:coffee-catalog:material-123`。
+
+### 8.7 `notification_deliveries`
+
+```sql
+CREATE TABLE notification_deliveries (
+  id TEXT PRIMARY KEY,
+  event_id TEXT NOT NULL REFERENCES flow_events(id) ON DELETE CASCADE,
+  channel_id TEXT NOT NULL,
+  status TEXT NOT NULL,
+  attempt_count INTEGER NOT NULL DEFAULT 0,
+  next_attempt_at TEXT,
+  last_error TEXT,
+  sent_at TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE (event_id, channel_id)
+);
+```
+
+第一版 `channel_id` 固定为 `feishu:default`。每个 Event 对应一条 Delivery，确保
+“所有变化”既有业务事实，也有明确的通知结果。
+
 索引：
 
 ```sql
@@ -501,18 +689,27 @@ CREATE INDEX flow_traces_flow_updated
   ON flow_traces(flow_id, updated_at DESC);
 CREATE INDEX flow_events_trace_time
   ON flow_events(trace_id, occurred_at, id);
+CREATE INDEX flow_events_pulse_time
+  ON flow_events(pulse_id, occurred_at, id);
 CREATE INDEX flow_trace_links_reference
   ON flow_trace_links(ref_type, ref_id, plugin_id);
+CREATE INDEX flow_lineage_from
+  ON flow_lineage_links(from_key, occurred_at);
+CREATE INDEX flow_lineage_to
+  ON flow_lineage_links(to_key, occurred_at);
+CREATE INDEX notification_deliveries_pending
+  ON notification_deliveries(status, next_attempt_at, created_at);
 ```
 
-### 8.5 事务边界
+### 8.8 事务边界
 
 本地 Taskboard 内部操作按以下顺序写入：
 
 1. 原业务事务提交 Task/Wave/Artifact；
 2. 同进程 Adapter 使用确定性 `eventKey` 写入 Flow Event；
-3. Event、Trace 状态和 Trace Link 在一个 FlowStore 事务中提交；
-4. 提交后发布 SSE。
+3. Event、Pulse、Trace 状态、Trace Link、Lineage Link 和飞书 Delivery 在一个
+   FlowStore 事务中提交；
+4. 提交后发布 SSE，并唤醒 NotificationDispatcher。
 
 不把外部 HTTP 调用与本地 SQLite 包装成伪分布式事务。外部成功、本地留痕失败时，
 Adapter 使用外部业务 ID 和确定性 eventKey 重试；后台 reconciliation 仅补录能从
@@ -543,8 +740,12 @@ Trace 多次重试被计算成多个业务实例。
 
 ```ts
 interface FlowRecorder {
+  ensurePulse(input: EnsurePulseInput): FlowPulse;
   ensureTrace(input: EnsureTraceInput): FlowTrace;
-  append(input: AppendFlowEventInput): FlowEvent;
+  append(input: AppendFlowEventInput): {
+    event: FlowEvent;
+    lineage: FlowLineageLink[];
+  };
   findTraceByReference(ref: FlowReference): FlowTrace | null;
 }
 ```
@@ -559,7 +760,7 @@ interface FlowRecorder {
 | 现有动作 | Flow 节点事件 |
 | --- | --- |
 | `WaveService.ingest()` | source `received` |
-| `WaveService.run()` 成功认领 Run | process `started` |
+| `WaveService.run()` 成功认领 Run | 创建 Pulse；process `started` |
 | `finishRun()` | process `succeeded`，附 Run/Artifact 引用 |
 | Run 失败 | process `failed` |
 | 决策需要审批 | gate `waiting` |
@@ -575,7 +776,8 @@ interface FlowRecorder {
 
 Recipe 注册时可额外贡献 Flow 拓扑。每个 recipe step 映射为 process 节点，步骤
 顺序映射为 success 边。`RecipeExecutor` 在每一步开始和结束时记录事件，Artifact
-仍由 Wave 保存。
+仍由 Wave 保存。同一次 Wave Run 的所有步骤复用同一 Pulse；步骤输入、输出文件和
+后继 Artifact 通过 Lineage 明确连接。
 
 第一版不修改 recipe 的命令结构，不引入嵌套分支、循环和并行语法。现有线性步骤
 足以展示 money-radar 和 local-demo 的真实执行链。
@@ -601,8 +803,11 @@ Flow 数据。
 GET /api/flows
 GET /api/flows/:flowId/map
 GET /api/flows/:flowId/traces
+GET /api/flows/:flowId/pulses
 GET /api/flow-traces/:traceId
 GET /api/flow-references/:type/:id/traces
+GET /api/flow-references/:type/:id/lineage
+GET /api/notification-deliveries
 ```
 
 ### 11.1 流程目录
@@ -636,7 +841,22 @@ GET /api/flow-references/:type/:id/traces
 - 已解析的内部跳转链接；
 - 插件不可用时仍返回保存的引用快照。
 
-### 11.4 实时事件
+### 11.4 Pulse 与 Lineage
+
+`GET /api/flows/:flowId/pulses` 按时间倒序返回每轮推进：
+
+- 触发方式、开始/完成时间和状态；
+- 输入、输出、去重、聚类、候选和 Task 数量；
+- 经过的节点和本轮失败/等待位置；
+- 本轮涉及的 Trace 和 Lineage 摘要。
+
+`GET /api/flow-references/:type/:id/lineage?direction=both&depth=3` 返回以指定对象为
+中心的有界来源图。默认深度 3，用户继续展开时再查询，避免一次加载整个历史图。
+
+`GET /api/notification-deliveries?status=failed` 用于查看未成功发送到飞书的 Event。
+它是诊断入口，不提供手工改写业务事件。
+
+### 11.5 实时事件
 
 沿用现有 SSE 增加：
 
@@ -645,10 +865,121 @@ flow.definition.updated
 flow.trace.created
 flow.trace.updated
 flow.event.created
+flow.pulse.updated
+flow.notification.updated
 ```
 
 事件载荷只包含 `flowId`、`flowVersion`、`traceId`、`nodeId` 等刷新定位字段，不携带
 完整业务数据。
+
+### 11.6 单一飞书通知渠道
+
+#### 选择
+
+第一版采用飞书群自定义机器人 Webhook，只做 Taskboard → 飞书的出站通知。
+
+没有选择完整飞书自建应用或直接复用 OpenClaw Feishu Gateway，原因是当前需求不包含
+飞书入站消息、DM、群聊会话、流式回复、人工审批回写或多群路由。飞书官方提供的
+自定义机器人 Webhook 已覆盖文本、富文本和交互式卡片推送；完整应用方式还需要
+App ID/App Secret、tenant access token、权限申请和消息接收方管理。
+
+OpenClaw 的设计仍提供三点参考：
+
+1. 渠道通过适配器接入，领域事件不知道 Feishu SDK；
+2. 事件先持久化，再交给渠道处理；
+3. 使用稳定事件 ID 识别重复投递，并明确展示投递状态。
+
+Taskboard 不复制 OpenClaw 的 WebSocket 入站队列、用户配对、群权限、会话路由和
+Agent 绑定，因为这些能力与单向业务通知无关。
+
+#### 最小渠道接口
+
+```ts
+interface NotificationChannel {
+  id: "feishu:default";
+  send(input: RenderedNotification): Promise<NotificationSendResult>;
+}
+```
+
+核心只实现这一条接口和一个 `FeishuWebhookChannel`。接口边界用于隔离飞书请求格式
+与 Flow 领域，不在第一版实现 Slack、钉钉、邮件或动态渠道注册表。
+
+#### 配置
+
+配置继续由本地 `~/.codex-taskboard.env` 提供：
+
+```text
+CODEX_TASKBOARD_FEISHU_NOTIFICATIONS=true
+CODEX_TASKBOARD_FEISHU_WEBHOOK_URL=https://open.feishu.cn/open-apis/bot/v2/hook/...
+CODEX_TASKBOARD_FEISHU_WEBHOOK_SECRET=...
+CODEX_TASKBOARD_EXTERNAL_URL=
+```
+
+- Webhook URL 本身包含敏感令牌，禁止写入数据库、日志、Event 或前端；
+- Secret 可选，配置时按飞书自定义机器人签名规则发送；
+- `EXTERNAL_URL` 只有在用户明确配置了可安全访问且不含实例密钥的地址时，才在
+  卡片中生成“打开 Flow/Task”按钮；否则卡片只显示可复制 ID；
+- 通知未配置时 Flow 仍可运行，Delivery 保持 pending，并在 Flow Catalog 显示
+  “飞书通知未配置”。完成配置后 Dispatcher 从最早 pending Event 开始投递。
+
+#### 通知范围
+
+“所有变动”定义为所有成功写入 `flow_events` 的业务事实，而不是内部日志、SSE
+刷新、数据库查询或调度器扫描。以下事件逐条通知：
+
+| Event | 飞书表达 |
+| --- | --- |
+| `received` | 收到新线索或输入 |
+| `started` | 某节点开始处理 |
+| `succeeded` | 处理成功及主要输出 |
+| `failed` | 失败节点和有限错误摘要 |
+| `waiting` | 等待人工或外部条件 |
+| `approved` | 人工批准及对象变化 |
+| `rejected` | 拒绝原因和回流位置 |
+| `canceled` | 流程或对象被取消 |
+
+第一版一个 Event 对应一张通知卡，不做静默规则、订阅、优先级过滤或自动摘要，确保
+通知与事实账本一一对应。若真实使用证明低价值通知过多，再单独设计 Pulse 摘要模式，
+不能在第一版暗中丢弃 Event。
+
+#### 卡片内容
+
+```text
+[状态] Flow 标题 · 节点标题
+波次：第 N 波 / pulseId
+触发：schedule / event / manual / upstream
+变化：Event summary
+输入：数量 + 主要对象标签
+输出：数量 + 主要对象标签
+演进：clue → candidate → task（有 Lineage 时）
+时间：occurredAt
+追踪：traceId / eventId
+[打开 Flow] [打开 Task]（仅有安全 EXTERNAL_URL 时）
+```
+
+卡片不包含完整正文、Prompt、凭证、内部绝对路径或未清理的错误堆栈。等待、失败、
+批准、拒绝使用不同标题与颜色，但同时保留文本状态，不能只靠颜色表达。
+
+#### 投递语义
+
+```text
+Flow Event + Delivery 同事务提交
+  → Dispatcher 顺序读取 pending/failed
+  → 标记尝试次数
+  → 渲染卡片并调用 Feishu Webhook
+  → 飞书明确返回成功 → sent
+  → 网络错误、限流或飞书错误 → 保留错误并延后重试
+```
+
+- Dispatcher 单实例、顺序发送，避免本地并发放大飞书限流；
+- 延迟采用有限阶梯 `30s → 2m → 10m → 1h`，之后每小时继续尝试；
+- 服务重启后继续读取未成功 Delivery；
+- Webhook 没有 Taskboard 可控制的幂等键，因此“发送成功但本地写 sent 前进程崩溃”
+  可能造成重复消息；卡片包含稳定 eventId，允许识别重复；
+- 飞书失败不改变 Flow Event、Task、Wave、Trace 或 Pulse 状态；
+- 所有 Delivery 状态在 Flow UI 可见，不能把“业务成功”误报为“通知成功”。
+
+这提供至少一次的出站投递语义。第一版不声称恰好一次，也不为此引入外部队列。
 
 ## 12. Flow Map 交互设计
 
@@ -659,6 +990,7 @@ Flow 作为与看板、列表、甘特图、Dashboard 并列的只读视图：
 ```text
 Flow Catalog
   → 某个 Flow Map
+  → 某个推进波次 / 某个对象的演进关系
   → 某个 Trace Inspector
   → 原 Task/Wave/Artifact/外部对象
 ```
@@ -674,7 +1006,8 @@ Flow Catalog
 - 简化的 source → process → gate → output 路径；
 - 正在运行、等待人工、失败、24 小时完成数；
 - 最近活动时间；
-- 插件缺失或历史版本标记。
+- 插件缺失或历史版本标记；
+- 飞书通知状态：已发送、待发送、发送失败或未配置。
 
 支持按项目、插件和状态筛选。第一版不支持用户排序或自定义分组。
 
@@ -716,6 +1049,34 @@ Trace 模式保留完整拓扑，但未经过的节点降为浅灰，只高亮�
 
 第一版不在 Flow 页面提供批准、拒绝、重试或改状态按钮。用户通过引用进入原业务
 界面操作，避免出现第二套写入口。
+
+### 12.5 Pulse Timeline
+
+Pulse Timeline 按时间展示系统一波波推进的过程：
+
+```text
+第 18 波 · 09:00 · succeeded
+36 条线索 → 28 条去重结果 → 7 个主题 → 3 个候选 → 1 个 Task
+
+第 19 波 · 15:00 · waiting
+12 条新线索 → 4 条补充已有主题 → 2 个候选更新 → 等待人工确认
+```
+
+展开一个 Pulse 后显示本轮经过的节点、Event、Trace、Lineage 和每条飞书通知状态。
+Pulse 的序号是当前 Flow 版本内按开始时间生成的展示序号，不作为业务主键。
+
+### 12.6 Lineage Graph
+
+Lineage Graph 以用户选中的线索、候选、Task 或 Artifact 为中心：
+
+- 左侧展示所有明确记录的上游来源；
+- 中间展示当前对象和发生演变的 Pulse/Event；
+- 右侧展示下游候选、Task、Artifact 和最终输出；
+- 合并使用多入边，拆分使用多出边；
+- 去重、淘汰、补充证据和创建 Task 使用不同关系标签；
+- 默认只展开三层，继续点击节点按需加载。
+
+用户从 Task 进入时，可以直接回答“这个任务由什么线索、经过哪几波、由谁批准而来”。
 
 ## 13. 首批流程定义
 
@@ -796,6 +1157,8 @@ Event 前显示“尚未运行”。
 - 文件引用不提供任意路径读取 API；下载仍经过现有受控边界；
 - Event 错误信息最多保存有限长度，写入前移除常见密钥、Authorization 和 Cookie；
 - 插件声明允许进入 `metadata` 的字段白名单；
+- 飞书 Webhook URL 和签名密钥只存在本地 0600 配置文件和进程内存中；
+- 飞书卡片使用独立的安全摘要渲染器，不能直接序列化 Event snapshot；
 - Flow 不保存模型完整 Prompt、外部响应全文或用户凭证，但保存第 7.4 节要求的
   可读证据快照；
 - 删除 Task/Wave 时不级联删除 Flow 历史，只让对应 Reference 变成历史快照；
@@ -832,6 +1195,12 @@ Event 历史默认保留。只有实际数据规模证明需要时，再增加�
 Flow 没有自己的运行租约，不承担任务恢复。Wave 重启恢复仍由 `WaveService` 和
 `WaveScheduler` 处理；恢复结果作为新的 Flow Event 记录。
 
+### 16.5 飞书不可用
+
+Delivery 保留 pending/failed、尝试次数和有限错误摘要。业务链路继续运行，Flow
+Catalog 显示通知积压数量。恢复网络或修正 Webhook 配置后，Dispatcher 按原 Event
+时间顺序继续发送；不能用一条“通知恢复”消息代替尚未发送的业务变化。
+
 ## 17. 性能边界
 
 第一版面向本地 SQLite：
@@ -840,6 +1209,8 @@ Flow 没有自己的运行租约，不承担任务恢复。Wave 重启恢复仍�
 - Map 统计必须指定时间窗，默认 24 小时；
 - Trace Inspector 单次最多返回一个 Trace 的事件；
 - Event 列表分页，默认 100，最大 500；
+- Pulse 列表分页，Lineage 默认深度 3；
+- 飞书 Dispatcher 顺序投递，每次只领取有限批次；
 - SSE 只通知定位字段，客户端收到后重新查询；
 - 图布局只处理单个 Flow 定义，不把全部 Flow 合并为一张图。
 
@@ -851,14 +1222,17 @@ Flow 没有自己的运行租约，不承担任务恢复。Wave 重启恢复仍�
 ### 阶段一：Flow 基础与 Wave 真实链路
 
 - `FlowTopologyRegistry`、定义快照、Trace/Event/Link 表；
+- Pulse、Lineage 和 Delivery 表；
 - Recorder、查询服务和只读 API；
 - Wave Adapter；
 - Research → Execution Flow；
-- Flow Catalog、Flow Map、Trace Inspector；
+- Flow Catalog、Flow Map、Pulse Timeline、Lineage Graph、Trace Inspector；
+- 单一 FeishuWebhookChannel 和通知状态；
 - SSE 实时刷新。
 
 完成标准：一条真实 Research Wave 从输入、Run、Artifact、人工批准到 Task `todo`
-能够在同一 Trace 中完整显示。
+能够在同一 Trace 中完整显示；其 Pulse、`candidate → Task` Lineage 和每个 Event 的
+飞书通知状态均可查看。
 
 ### 阶段二：跨插件和配方
 
@@ -897,7 +1271,14 @@ Flow 没有自己的运行租约，不承担任务恢复。Wave 重启恢复仍�
 11. Task/Wave 原有看板、详情、调度和审批行为不变；
 12. Coffee 与 Money Radar 接入时不需要前端读取其私有数据库；
 13. Flow 页面不提供绕过原业务边界的状态修改入口；
-14. 当前 Taskboard 服务关闭并重启后，所有 Trace 和历史引用仍可读。
+14. 当前 Taskboard 服务关闭并重启后，所有 Trace 和历史引用仍可读；
+15. 一次 Wave Run 的所有 Event 归入同一 Pulse，新一次调度形成新 Pulse；
+16. 多条线索聚类成候选、候选创建 Task 时，Lineage 能准确表示多入边和演进关系；
+17. 从任意 Task 可以反查来源线索、经过的 Pulse、人工决定和上游 Artifact；
+18. 每个 Flow Event 在同一事务中创建唯一 Feishu Delivery；
+19. 飞书成功后 Delivery 为 sent，卡片包含 flow、pulse、trace 和 event 标识；
+20. 飞书断网时业务继续，Delivery 留存并在恢复后按顺序补发；
+21. 飞书卡片不包含 Webhook、密钥、Prompt、绝对路径或未清理的完整业务正文。
 
 ## 20. 设计决策总结
 
@@ -906,13 +1287,28 @@ Flow 没有自己的运行租约，不承担任务恢复。Wave 重启恢复仍�
 | 流程来源 | 插件代码声明 | 无用户编辑需求，稳定、可版本化 |
 | 执行所有权 | 保留在现有模块 | 避免第二套调度和通用工作流引擎 |
 | 历史记录 | 不可变 Event | 可审计、可重建投影 |
+| 推进观察 | Pulse 分组 | 真实呈现每一波投入、处理和产出 |
+| 演进关系 | 插件明确写 Lineage | 不靠前端猜测对象关联 |
 | 数据保存 | 有限证据快照 + 引用 + 哈希 | 删除原对象后仍可读，又不复制完整领域库 |
 | 拓扑版本 | 首次运行时保存快照 | 插件升级后历史仍可读 |
-| UI 结构 | Catalog → Map → Trace | 避免无限全局画布 |
+| UI 结构 | Catalog → Map/Pulse/Lineage → Trace | 避免无限全局画布，同时表达波次与演进 |
 | 操作入口 | 原 Task/Wave/插件界面 | 保持唯一写入边界 |
 | 首期部署 | 本地 SQLite | 与现有 Wave V1 边界一致 |
+| 首个通知渠道 | 飞书自定义机器人 Webhook | 满足单向单群通知，接入成本最低 |
+| 通知语义 | Event 对应 Delivery，至少一次 | 所有变化可审计，不引入外部队列 |
 | 性能策略 | 索引查询，必要时再缓存 | 避免没有证据的基础设施 |
 
 最终形成的系统不是一个新的通用工作流产品，而是 Taskboard 上方的一层业务运行
 可观测能力：插件清楚声明业务如何连接，所有真实处理保留输入、输出和触发事实，
 用户通过一张稳定、可追溯的图理解并管理整个业务闭环。
+
+## 21. 外部参考
+
+- [OpenClaw Feishu Channel](https://docs.openclaw.ai/channels/feishu)：渠道插件边界，以及
+  其入站队列对先持久化、事件 ID 去重、WebSocket 与 webhook 职责的处理；
+- [飞书自定义机器人使用指南](https://open.feishu.cn/document/client-docs/bot-v3/add-custom-bot)：
+  群机器人 Webhook、签名安全和消息类型；
+- [飞书发送消息 API](https://open.feishu.cn/document/server-docs/im-v1/message/create)：完整
+  自建应用消息发送能力，作为未来需要多接收方或双向交互时的升级参考；
+- [飞书 tenant_access_token](https://open.feishu.cn/document/server-docs/authentication-management/access-token/tenant_access_token_internal)：
+  完整自建应用的鉴权成本，第一版自定义机器人方案不依赖该令牌。
