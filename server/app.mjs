@@ -1853,12 +1853,14 @@ export function createTaskboardServer(options = {}) {
     ?? path.join(resolved.dataDirectory, "wave-harness-sessions");
   // Stream Wave 通过受限 DeepSeek Harness Headless Worker 执行:每个 Run 一个
   // dsh-jsonrpc-agent 子进程,只暴露六个 wave_* 工具,回调用本机 internal API。
+  // Launcher 模式下 internal 路由带 instance token 前缀,worker 回调必须带上。
   // Harness 未配置时 executor 抛 HARNESS_UNAVAILABLE,绝不静默回退到直连 API。
+  const harnessCallbackBaseUrl = `http://127.0.0.1:${resolvePort()}${routePrefix}`;
   executors["deepseek-harness"] = new DeepSeekHarnessExecutor({
     harnessRoot: harnessRoot || null,
     workerDir: harnessWorkerDir,
     sessionRoot: harnessSessionRoot,
-    callbackBaseUrl: `http://127.0.0.1:${resolvePort()}`,
+    callbackBaseUrl: harnessCallbackBaseUrl,
     apiKey: deepseekApiKey,
     model: process.env.DSH_MODEL ?? "deepseek-v4-flash",
     harnessRunApi,
